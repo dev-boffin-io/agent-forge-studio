@@ -15,6 +15,8 @@ const config = require('../lib/config');
 const permission = require('../lib/permission');
 const oauth = require('../lib/youtube/oauth');
 const server = require('../server');
+const { createGuard, isLoopbackBind } = require('../lib/guard');
+const { childEnv } = require('../lib/env');
 
 // ---- 1. publish permission ------------------------------------------------------------------
 
@@ -119,4 +121,49 @@ test('security: parseCookies reads the state cookie', () => {
   assert.equal(cookies.b, '2');
   assert.equal(cookies.yt_oauth_state, 'abc.def.ghi');
   assert.deepEqual(server.parseCookies({ headers: {} }), {});
+});
+
+test('security: guard checks loopback binds, rebinding, cross-origin and unsafe writes', () => {
+  for (const h of ['127.0.0.1', 'localhost', '::1', '[::1]', '127.0.0.5']) assert.equal(isLoopbackBind(h), true, h);
+  for (const h of ['0.0.0.0', '192.168.1.5', '::', 'example.com']) assert.equal(isLoopbackBind(h), false, h);
+
+  const g = createGuard({ bindHost: '127.0.0.1' });
+  const run = (method, pathname, headers) => g.check({ method, headers }, new URL(`http://localhost${pathname}`));
+  assert.equal(run('GET', '/api/state', { host: '127.0.0.1:4312' }).ok, true);
+  assert.equal(run('GET', '/api/state', { host: 'localhost:4312', origin: 'http://localhost:4312' }).ok, true);
+  assert.equal(run('GET', '/api/state', { host: 'evil.example:4312' }).status, 403);
+  assert.equal(run('POST', '/api/config', { host: '127.0.0.1:4312', origin: 'http://evil.example', 'content-type': 'application/json', 'content-length': '2' }).status, 403);
+  assert.equal(run('POST', '/api/config', { host: '127.0.0.1:4312', 'content-type': 'text/plain', 'content-length': '2' }).status, 415);
+  assert.equal(run('POST', '/api/config', { host: '127.0.0.1:4312', 'content-type': 'application/json', 'content-length': '2' }).ok, true);
+  assert.equal(run('POST', '/api/upload', { host: '127.0.0.1:4312', 'content-type': 'image/png', 'content-length': '2' }).status, 415);
+  assert.equal(run('POST', '/api/upload', { host: '127.0.0.1:4312', 'content-type': 'application/octet-stream', 'content-length': '2' }).ok, true);
+});
+
+test('security: guard requires a token for non-loopback binds', () => {
+  const g = createGuard({ bindHost: '0.0.0.0' });
+  const run = (pathname, headers = {}) => g.check({ method: 'GET', headers }, new URL(`http://localhost${pathname}`));
+  assert.equal(g.tokenRequired, true);
+  assert.equal(run('/', { host: '192.168.1.20:4312' }).status, 401);
+  assert.equal(run('/api/state', { host: '192.168.1.20:4312', authorization: `Bearer ${g.token}` }).ok, true);
+  assert.equal(run('/api/state', { host: '192.168.1.20:4312', cookie: `studio_token=${encodeURIComponent(g.token)}` }).ok, true);
+  const first = run(`/?token=${g.token}`, { host: '192.168.1.20:4312' });
+  assert.equal(first.ok, true);
+  assert.match(first.setCookie, /studio_token=.*HttpOnly.*SameSite=Strict/);
+});
+
+test('security: child commands do not inherit secrets unless explicitly allowed', () => {
+  const base = {
+    PATH: '/bin', HOME: '/home/test', CUSTOM_VAR: 'ok',
+    OPENAI_API_KEY: 'sk-test', DB_PASSWORD: 'pw', AWS_ACCESS_KEY_ID: 'id', AGENT_STUDIO_TOKEN: 'studio', CUSTOM_SECRET_NAME: 's',
+  };
+  const filtered = childEnv({}, base);
+  assert.equal(filtered.PATH, '/bin');
+  assert.equal(filtered.HOME, '/home/test');
+  assert.equal(filtered.CUSTOM_VAR, 'ok');
+  for (const key of ['OPENAI_API_KEY', 'DB_PASSWORD', 'AWS_ACCESS_KEY_ID', 'AGENT_STUDIO_TOKEN', 'CUSTOM_SECRET_NAME']) assert.ok(!(key in filtered), key);
+
+  const allowed = childEnv({ bashEnv: { allow: ['OPENAI_API_KEY'] } }, base);
+  assert.equal(allowed.OPENAI_API_KEY, 'sk-test');
+  assert.ok(!('DB_PASSWORD' in allowed));
+  assert.deepEqual(childEnv({ bashEnv: { inherit: true } }, base), base);
 });

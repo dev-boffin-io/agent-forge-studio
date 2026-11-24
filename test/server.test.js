@@ -76,3 +76,13 @@ test('GET session returns summarised-away messages as `history` so the chat can 
   assert.ok(got.history[1].content.length < 21000);
   assert.equal(got.messages.length, 2);
 });
+
+test('server adds hardening headers to responses', async (t) => {
+  const { child, port } = await startServer();
+  t.after(() => child.kill('SIGKILL'));
+  const res = await fetch(`http://127.0.0.1:${port}/api/state`);
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(res.headers.get('content-security-policy'), "frame-ancestors 'none'");
+});

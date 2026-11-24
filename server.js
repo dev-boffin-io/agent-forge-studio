@@ -29,6 +29,7 @@ const log = require('./lib/log');
 const { statusFor, explain } = require('./lib/errors');
 const { serveFile, downloadBlockedReason } = require('./lib/serve-file');
 const { createWaker } = require('./lib/wake');
+const { createGuard, hostOnly, parseCookies: parseGuardCookies } = require('./lib/guard');
 
 // A bug in one request/tool must never take the whole studio (and a running agent) down: log it and keep serving.
 let crashCount = 0;
@@ -38,7 +39,7 @@ process.on('unhandledRejection', (err) => { log.error('process', 'unhandled prom
 /* ---------- CLI:  agent-forge-studio [dir] [--port N] [--host H] [-c | --continue] [-s ID] [--agent NAME] ---------- */
 
 function parseArgs(argv) {
-  const o = { dir: null, port: Number(process.env.PORT || 4312), host: process.env.HOST || '127.0.0.1', cont: false, session: null, agent: null };
+  const o = { dir: null, port: Number(process.env.PORT || 4312), host: process.env.HOST || '127.0.0.1', cont: false, session: null, agent: null, allowHosts: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port' || a === '-p') o.port = Number(argv[++i]);
@@ -47,8 +48,9 @@ function parseArgs(argv) {
     else if (a === '--continue' || a === '-c') o.cont = true;
     else if (a === '--session' || a === '-s') o.session = argv[++i];
     else if (a === '--agent') o.agent = argv[++i];
+    else if (a === '--allow-host') o.allowHosts.push(argv[++i]);
     else if (a === '-h' || a === '--help') {
-      console.log('usage: agent-forge-studio [dir] [--port N] [--host H] [-c|--continue] [-s <session-id>] [--agent <name>]');
+      console.log('usage: agent-forge-studio [dir] [--port N] [--host H] [-c|--continue] [-s <session-id>] [--agent <name>] [--allow-host NAME]');
       process.exit(0);
     } else if (!a.startsWith('-') && !o.dir) o.dir = a;
   }
@@ -57,54 +59,37 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 
-/* ---------- localhost API hardening ---------- */
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const guard = createGuard({
+  bindHost: args.host,
+  token: process.env.AGENT_STUDIO_TOKEN || process.env.YOUTUBE_STUDIO_TOKEN || process.env.OLLAMA_STUDIO_TOKEN || '',
+  extraHosts: [
+    ...String(process.env.AGENT_STUDIO_ALLOWED_HOSTS || process.env.YOUTUBE_STUDIO_ALLOWED_HOSTS || process.env.OLLAMA_STUDIO_ALLOWED_HOSTS || '').split(','),
+    ...args.allowHosts,
+  ],
+});
 
-function extraAllowedHosts() {
-  const set = new Set();
-  const h = String(args.host || '').trim().toLowerCase();
-  if (h && h !== '0.0.0.0' && h !== '::' && h !== '::0') set.add(h);
-  return set;
-}
-
-function hostAllowed(hostHeader, extra = extraAllowedHosts()) {
+function hostAllowed(hostHeader) {
   if (!hostHeader) return false;
-  let hostname = String(hostHeader).trim().toLowerCase();
-  if (hostname.startsWith('[')) {
-    const end = hostname.indexOf(']');
-    if (end >= 0) hostname = hostname.slice(0, end + 1);
-  } else {
-    const colon = hostname.lastIndexOf(':');
-    if (colon >= 0 && hostname.indexOf(':') === colon) hostname = hostname.slice(0, colon);
-  }
-  return LOOPBACK_HOSTS.has(hostname) || extra.has(hostname);
+  return guard.tokenRequired || guard.allowedHosts.has(hostOnly(hostHeader));
 }
 
-function originAllowed(origin, extra = extraAllowedHosts()) {
+function originAllowed(origin) {
   if (!origin) return true;
   let u;
   try { u = new URL(origin); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  return hostAllowed(u.host, extra);
+  const h = hostOnly(u.host);
+  return guard.tokenRequired || guard.allowedHosts.has(h);
 }
 
-function requestAllowed(headers = {}) {
-  return hostAllowed(headers.host) && originAllowed(headers.origin);
+function requestAllowed(headers = {}, method = 'GET', pathname = '/') {
+  return guard.check({ method, headers }, new URL(pathname, 'http://localhost')).ok;
 }
 
 function parseCookies(req) {
-  const out = {};
-  const header = (req.headers && req.headers.cookie) || '';
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i < 0) continue;
-    const k = part.slice(0, i).trim();
-    if (!k) continue;
-    try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch { out[k] = part.slice(i + 1).trim(); }
-  }
-  return out;
+  const header = (req && req.headers && req.headers.cookie) || (typeof req === 'string' ? req : '');
+  return parseGuardCookies(header);
 }
-
 
 const PUBLIC_DIR = cfg.APP_ROOT ? path.join(cfg.APP_ROOT, 'public') : null; // null in the single-executable build (assets are embedded)
 
@@ -124,7 +109,7 @@ function sendJson(res, status, body, extraHeaders = {}) {
   res.end(data);
 }
 
-function readBody(req, limit = 100 * 1024 * 1024) {
+function readBody(req, limit = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -141,6 +126,7 @@ function readBody(req, limit = 100 * 1024 * 1024) {
     req.on('error', reject);
   });
 }
+
 
 function serveStatic(req, res, pathname) {
   const rel = pathname === '/' ? '/index.html' : pathname;
@@ -255,7 +241,7 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/terminal' && method === 'POST') {
     if (cfg.loadConfig().terminal === false) return sendJson(res, 403, { error: 'the terminal is disabled in the config' });
     const b = await readBody(req);
-    return sendJson(res, 200, terminal.start(b.command));
+    return sendJson(res, 200, terminal.start(b.command, cfg.loadConfig()));
   }
   if (seg[1] === 'terminal' && seg.length === 3 && method === 'DELETE') return sendJson(res, 200, terminal.stop(seg[2]));
   if (seg[1] === 'terminal' && seg.length === 4 && seg[3] === 'stream' && method === 'GET') {
@@ -335,7 +321,7 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/file') {
     const rel = url.searchParams.get('path') || '';
     if (method === 'GET') return sendJson(res, 200, { path: rel, content: await ws.readFile(rel) });
-    if (method === 'PUT') { const b = await readBody(req); return sendJson(res, 200, await ws.writeFile(b.path || rel, b.content)); }
+    if (method === 'PUT') { const b = await readBody(req, 64 * 1024 * 1024); return sendJson(res, 200, await ws.writeFile(b.path || rel, b.content)); }
     if (method === 'DELETE') return sendJson(res, 200, await ws.deleteFile(rel));
   }
 
@@ -628,7 +614,7 @@ async function handleAttach(res, id) {
 }
 
 async function handleChat(req, res) {
-  const body = await readBody(req);
+  const body = await readBody(req, 32 * 1024 * 1024);
   const config = cfg.loadConfig();
   const text = String(body.text || '').trim();
   const att = (Array.isArray(body.attachments) ? body.attachments : []).slice(0, 12).map((a) => ({ id: String(a.id || ''), name: String(a.name || a.id || '') }));
@@ -778,15 +764,21 @@ async function handleAuthApi(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  let url;
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  try { url = new URL(req.url, 'http://localhost'); }
+  catch { return sendJson(res, 400, { error: 'bad request' }); }
+  const verdict = guard.check(req, url);
+  if (!verdict.ok) {
+    log.warn('guard', `${req.method} ${url.pathname} refused: ${verdict.error}`);
+    return sendJson(res, verdict.status, { error: verdict.error });
+  }
+  if (verdict.setCookie) res.setHeader('Set-Cookie', verdict.setCookie);
   try {
-    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) {
-      if (!requestAllowed(req.headers)) {
-        log.warn('server', `rejected cross-origin ${req.method} ${url.pathname} (host=${req.headers.host || '-'} origin=${req.headers.origin || '-'})`);
-        return sendJson(res, 403, { error: 'forbidden: request did not originate from the local app' });
-      }
-      if (url.pathname.startsWith('/auth/')) return await handleAuth(req, res, url);
-    }
+    if (url.pathname.startsWith('/auth/')) return await handleAuth(req, res, url);
     if (url.pathname === '/api/chat' && req.method === 'POST') return await handleChat(req, res);
     const att = url.pathname.match(/^\/api\/sessions\/(ses_[a-z0-9]+)\/attach$/);
     if (att && req.method === 'GET') return await handleAttach(res, att[1]);
@@ -822,11 +814,16 @@ if (require.main === module) (async () => {
     });
     server.listen(port, args.host, () => {
       if (cfg.loadConfig().snapshots !== false) snapshot.warmUp().catch(log.swallow('boot', 'snapshot warm-up failed'));   // background: never delays a message
-      console.log(`agent-forge-studio  dir: ${workDir}`);
-      console.log(`               url: http://${args.host}:${server.address().port}${startup.sessionId ? `   (resuming ${startup.sessionId})` : ''}`);
+            console.log(`agent-forge-studio  dir: ${workDir}`);
+      const shownHost = /^(0\.0\.0\.0|::|::0)$/.test(args.host) ? 'localhost' : args.host;
+      const tokenPart = guard.tokenRequired ? `/?token=${guard.token}` : '';
+      console.log(`               url: http://${shownHost}:${server.address().port}${tokenPart}${startup.sessionId ? `   (resuming ${startup.sessionId})` : ''}`);
+      if (guard.tokenRequired) console.log('        access: a token is required because the server is reachable from other machines (keep that URL private)');
+      else if (!process.env.AGENT_STUDIO_ALLOWED_HOSTS && !process.env.YOUTUBE_STUDIO_ALLOWED_HOSTS && !process.env.OLLAMA_STUDIO_ALLOWED_HOSTS && !args.allowHosts.length) console.log('        access: loopback only (Host/Origin checked); use --host 0.0.0.0 for LAN access (then a token is required)');
+
     });
   };
   tryListen(0);
 })();
 
-module.exports = { server, handleApi, handleAuth, requestAllowed, parseCookies, hostAllowed, originAllowed };
+module.exports = { server, handleApi, handleAuth, requestAllowed, parseCookies, hostAllowed, originAllowed, guard };

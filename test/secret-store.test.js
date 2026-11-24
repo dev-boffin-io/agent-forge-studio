@@ -28,6 +28,22 @@ test('existing 0644 file is tightened to 0600', { skip: process.platform === 'wi
   assert.equal(fstat.mode & 0o777, 0o600);
 });
 
+test('secret files are written via a temporary file and rename', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-secret-'));
+  const file = path.join(dir, 'token.json');
+  const origRename = fs.renameSync;
+  let tmp = '';
+  fs.renameSync = (from, to) => { tmp = String(from); return origRename(from, to); };
+  try {
+    writeSecretFile(file, '{"x":1}');
+  } finally {
+    fs.renameSync = origRename;
+  }
+  assert.match(tmp, /\.tmp-\d+-[0-9a-f]{12}$/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"x":1}');
+  assert.deepEqual(fs.readdirSync(dir), ['token.json']);
+});
+
 test('secureDir:false leaves the parent directory mode alone', { skip: process.platform === 'win32' }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-secret-'));
   const sub = path.join(dir, 'checkout');
