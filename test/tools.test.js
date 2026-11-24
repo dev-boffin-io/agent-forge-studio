@@ -10,6 +10,12 @@ const P = require('../lib/permission');
 const agents = require('../lib/agents');
 
 const names = (defs) => defs.map((d) => d.function.name);
+const fs = require('node:fs');
+const path = require('node:path');
+const ws = require('../lib/workspace');
+const mkCtx = (messages = [], extra = {}) => ({ agent: { name: 'build' }, config: ctx.cfg.loadConfig(), session: { id: 'loop', messages, journal: [], turn: 0 }, root: { journal: [], turn: 0 }, inherited: [], emit: () => {}, askPermission: async () => 'once', askUser: async () => '', ...extra });
+const callMsg = (id, name, args) => ({ role: 'assistant', content: '', tool_calls: [{ id, function: { name, arguments: args } }] });
+const errMsg = (id, name) => ({ role: 'tool', tool_name: name, tool_call_id: id, content: JSON.stringify({ error: 'boom' }) });
 
 test('toolDefsFor: the build agent sees the core toolset', () => {
   const defs = names(tools.toolDefsFor(agents.getAgent('build'), ctx.cfg.loadConfig(), { isChild: false }));
@@ -174,5 +180,140 @@ test('json_edit get/set/delete with indentation and arrays', async () => {
   await tools.executeTool('json_edit', { path: 'c.json', op: 'delete', key: 'arr' }, { agent: { name: 'build' }, config: cfg.loadConfig(), session: { id: 's1', messages: [], journal: [], turn: 1 }, root: { journal: [], turn: 1 }, inherited: [], emit: () => {}, askPermission: async () => 'once', askUser: async () => '' });
   assert.equal(JSON.parse(fs.readFileSync(path.join(wd, 'c.json'), 'utf8')).arr, undefined);
   await assert.rejects(() => tools.executeTool('json_edit', { path: 'c.json', op: 'get', key: 'missing' }, { agent: { name: 'build' }, config: cfg.loadConfig(), session: { id: 's1', messages: [], journal: [], turn: 0 }, root: { journal: [], turn: 0 }, inherited: [], emit: () => {}, askPermission: async () => 'once', askUser: async () => '' }), /does not exist/);
+});
+
+test('doom loop: identical input 5x in a row is refused even if the user granted everything', async () => {
+  const args = { command: 'echo hi' };
+  const msgs = [];
+  for (let i = 1; i <= 5; i++) { msgs.push(callMsg('c' + i, 'bash', args)); if (i < 5) msgs.push(errMsg('c' + i, 'bash')); }
+  await assert.rejects(() => tools.executeTool('bash', args, mkCtx(msgs, { askPermission: async () => 'always' })), /LOOP DETECTED/);
+});
+
+test('doom loop: same tool failing 3x with DIFFERENT inputs is refused with recovery steps', async () => {
+  const msgs = [];
+  for (let i = 1; i <= 3; i++) { msgs.push(callMsg('e' + i, 'edit_file', { path: 'x.js', old_string: 'v' + i, new_string: 'n' })); msgs.push(errMsg('e' + i, 'edit_file')); }
+  msgs.push(callMsg('e4', 'edit_file', { path: 'x.js', old_string: 'v4', new_string: 'n' }));
+  await assert.rejects(() => tools.executeTool('edit_file', { path: 'x.js', old_string: 'v4', new_string: 'n' }, mkCtx(msgs)), /has failed 3 times[\s\S]*read_file[\s\S]*start_line/);
+});
+
+test('doom loop: an intervening read_file resets the failure streak', async () => {
+  const msgs = [];
+  for (let i = 1; i <= 3; i++) { msgs.push(callMsg('e' + i, 'edit_file', { path: 'nope.js', old_string: 'v' + i, new_string: 'n' })); msgs.push(errMsg('e' + i, 'edit_file')); }
+  msgs.push(callMsg('r1', 'read_file', { path: 'nope.js' }));
+  msgs.push({ role: 'tool', tool_name: 'read_file', tool_call_id: 'r1', content: JSON.stringify({ path: 'nope.js' }) });
+  msgs.push(callMsg('e4', 'edit_file', { path: 'nope.js', old_string: 'v4', new_string: 'n' }));
+  await assert.rejects(() => tools.executeTool('edit_file', { path: 'nope.js', old_string: 'v4', new_string: 'n' }, mkCtx(msgs)), (e) => !/LOOP DETECTED/.test(e.message));
+});
+
+test('permission: a rejected action is remembered and not asked again', async () => {
+  let asked = 0;
+  const c = mkCtx([], { askPermission: async () => { asked++; return 'reject'; } });
+  const args = { command: 'echo hi' };
+  await assert.rejects(() => tools.executeTool('bash', args, c), /permission rejected by the user. Do NOT retry/);
+  await assert.rejects(() => tools.executeTool('bash', args, c), /already rejected/);
+  assert.equal(asked, 1);
+});
+
+test('edit_file: start_line/end_line range edit works and repeated failures escalate', async () => {
+  fs.writeFileSync(ws.safeResolve('range-edit.txt'), 'a\nb\nc\n');
+  const c = mkCtx();
+  const ok = await tools.executeTool('edit_file', { path: 'range-edit.txt', start_line: 2, end_line: 2, expect_first_line: 'b', new_string: 'B' }, c);
+  assert.equal(ok.ok, true);
+  assert.equal(fs.readFileSync(ws.safeResolve('range-edit.txt'), 'utf8'), 'a\nB\nc\n');
+  await assert.rejects(() => tools.executeTool('edit_file', { path: 'range-edit.txt', old_string: 'zzz-1', new_string: 'x' }, c), /Could not find/);
+  await assert.rejects(() => tools.executeTool('edit_file', { path: 'range-edit.txt', old_string: 'zzz-2', new_string: 'x' }, c), /failed 2 times in a row[\s\S]*start_line/);
+});
+
+test('edit_file: refused when the file is not in live context, allowed after a live read_file', async () => {
+  fs.writeFileSync(ws.safeResolve('rbe.txt'), 'x\ny\n');
+  const other = [callMsg('o1', 'read_file', { path: 'other.txt' }), { role: 'tool', tool_name: 'read_file', tool_call_id: 'o1', content: '{}' }];
+  await assert.rejects(() => tools.executeTool('edit_file', { path: 'rbe.txt', old_string: 'x', new_string: 'X' }, mkCtx(other.slice())), /Read the file first/);
+  const pruned = [callMsg('r1', 'read_file', { path: 'rbe.txt' }), { role: 'tool', tool_name: 'read_file', tool_call_id: 'r1', content: '{"note":"pruned"}', pruned: true }];
+  await assert.rejects(() => tools.executeTool('edit_file', { path: './rbe.txt', old_string: 'x', new_string: 'X' }, mkCtx(pruned.slice())), /Read the file first/);
+  const live = [callMsg('r2', 'read_file', { path: 'rbe.txt' }), { role: 'tool', tool_name: 'read_file', tool_call_id: 'r2', content: '{"content":"1: x"}' }];
+  const ok = await tools.executeTool('edit_file', { path: 'rbe.txt', old_string: 'x', new_string: 'X' }, mkCtx(live));
+  assert.equal(ok.ok, true);
+});
+
+test('pruneToolOutputs keeps the latest unchanged read_file per file, prunes stale/changed ones', () => {
+  const { pruneToolOutputs } = require('../lib/agent');
+  const big = (t) => JSON.stringify({ content: t.repeat(800) });
+  const m = [
+    callMsg('a', 'read_file', { path: 'keep.js' }), { role: 'tool', tool_call_id: 'a', content: big('k') },
+    callMsg('b', 'read_file', { path: 'changed.js' }), { role: 'tool', tool_call_id: 'b', content: big('c') },
+    callMsg('c', 'edit_file', { path: 'changed.js' }), { role: 'tool', tool_call_id: 'c', content: big('d') },
+    callMsg('d', 'bash', { command: 'ls' }), { role: 'tool', tool_call_id: 'd', content: big('z') },
+    { role: 'user', content: 'x'.repeat(4000) },
+  ];
+  pruneToolOutputs(m, 100);
+  assert.equal(!!m[1].pruned, false);
+  assert.equal(!!m[3].pruned, true);
+  assert.equal(!!m[7].pruned, true);
+});
+
+test('pruneToolOutputs drops kept reads after a bash command that writes files', () => {
+  const { pruneToolOutputs } = require('../lib/agent');
+  const big = (t) => JSON.stringify({ content: t.repeat(800) });
+  const m = [
+    callMsg('a', 'read_file', { path: 'keep.js' }), { role: 'tool', tool_call_id: 'a', content: big('k') },
+    callMsg('b', 'bash', { command: 'echo x > keep.js' }), { role: 'tool', tool_call_id: 'b', content: big('z') },
+    { role: 'user', content: 'x'.repeat(4000) },
+  ];
+  pruneToolOutputs(m, 100);
+  assert.equal(!!m[1].pruned, true);
+});
+
+test('write_file / edit_file / delete_file return git-style diffs; ui_diff exists for the UI', async () => {
+  const wd = ctx.cfg.getWorkDir();
+  const c = () => ({ agent: { name: 'build' }, config: ctx.cfg.loadConfig(), session: { id: 's-diff-' + Math.random(), messages: [], journal: [], turn: 0 }, root: { journal: [], turn: 0 }, inherited: [], emit: () => {}, askPermission: async () => 'once', askUser: async () => '' });
+  const made = await tools.executeTool('write_file', { path: 'src/new.js', content: 'a\nb\nc\n' }, c());
+  assert.equal(made.created, true);
+  assert.equal(made.diff, '@@ -0,0 +1,3 @@\n+a\n+b\n+c');
+  assert.equal(made.additions, 3);
+  assert.ok(made.ui_diff.includes('+b'));
+  const over = await tools.executeTool('write_file', { path: 'src/new.js', content: 'a\nB\nc\nd\n' }, c());
+  assert.equal(over.created, false);
+  assert.deepEqual([over.additions, over.deletions], [2, 1]);
+  assert.ok(over.diff.includes('-b') && over.diff.includes('+B') && over.diff.includes('+d'));
+  const same = await tools.executeTool('write_file', { path: 'src/new.js', content: 'a\nB\nc\nd\n' }, c());
+  assert.equal(same.unchanged, true);
+  assert.equal(same.diff, undefined);
+  const ed = await tools.executeTool('edit_file', { path: 'src/new.js', old_string: 'c', new_string: 'C' }, c());
+  assert.deepEqual([ed.additions, ed.deletions], [1, 1]);
+  assert.ok(ed.diff.includes('-c\n+C'));
+  assert.equal(fs.readFileSync(path.join(wd, 'src/new.js'), 'utf8'), 'a\nB\nC\nd\n');
+  const me = await tools.executeTool('multi_edit', { path: 'src/new.js', edits: [{ old_string: 'a', new_string: 'A' }, { old_string: 'd', new_string: 'D' }] }, c());
+  assert.deepEqual([me.additions, me.deletions], [2, 2]);
+  const persist = c();
+  await tools.executeTool('write_file', { path: 'src/guard.js', content: 'a\nb\n' }, persist);
+  fs.writeFileSync(path.join(wd, 'src/guard.js'), 'a\nB\n');
+  await assert.rejects(() => tools.executeTool('edit_file', { path: 'src/guard.js', old_string: 'a', new_string: 'A' }, persist), /changed on disk since you last read it/);
+  await assert.rejects(() => tools.executeTool('write_file', { path: 'src/guard.js', content: 'x\n' }, persist), /changed on disk/);
+  const long = Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n') + '\n';
+  await tools.executeTool('write_file', { path: 'src/long.js', content: long }, persist);
+  await assert.rejects(() => tools.executeTool('write_file', { path: 'src/long.js', content: 'short\n' }, persist), /Refusing to overwrite.*truncated output/);
+  const forced = await tools.executeTool('write_file', { path: 'src/long.js', content: 'short\n', confirm_overwrite: true }, persist);
+  assert.equal(forced.ok, true);
+  const del = await tools.executeTool('delete_file', { path: 'src/new.js' }, c());
+  assert.equal(del.deleted, true);
+  assert.equal(del.deletions, 4);
+  assert.ok(!fs.existsSync(path.join(wd, 'src/new.js')));
+});
+
+test('edit_file rejects a whole file squashed into one line with literal \\n escapes', async () => {
+  const file = path.join(ctx.dir, 'c.json');
+  const mk = () => ({ agent: { name: 'build' }, config: ctx.cfg.loadConfig(), session: { id: 's2', messages: [], journal: [], turn: 0 }, root: { journal: [], turn: 0 }, inherited: [], emit: () => {}, askPermission: async () => 'once', askUser: async () => '' });
+  try {
+    fs.writeFileSync(file, '{"a":1}\n');
+    const blob = '{\\n  \\"providers\\": [\\n    {\\n      \\"name\\": \\"x\\",\\n      \\"keys\\": [\\n        {\\"id\\": \\"k1\\"}\\n      ]\\n    }\\n  ]\\n}'.repeat(2);
+    await assert.rejects(() => tools.executeTool('edit_file', { path: 'c.json', old_string: '{"a":1}', new_string: blob }, mk()), /squashed into one line/);
+    await assert.rejects(() => tools.executeTool('multi_edit', { path: 'c.json', edits: [{ old_string: 'a', new_string: blob }] }, mk()), /squashed into one line/);
+    const ok = await tools.executeTool('edit_file', { path: 'c.json', old_string: '"a":1', new_string: '"a":2' }, mk());
+    assert.equal(ok.ok, true);
+    const ok2 = await tools.executeTool('edit_file', { path: 'c.json', old_string: '"a":2', new_string: JSON.stringify(blob), allow_escapes: true }, mk());
+    assert.equal(ok2.ok, true);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
 });
 
