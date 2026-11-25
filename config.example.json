@@ -25,6 +25,14 @@
   "websearch": {
     "provider": "ddg"
   },
+  "http": {
+    "allowHosts": [],
+    "allowPrivate": [],
+    "allowEnv": [],
+    "maxBytes": 2097152,
+    "followRedirects": false,
+    "maxRedirects": 5
+  },
   "pexelsApiKey": "",
   "pixabayApiKey": "",
   "workers": {
@@ -49,6 +57,7 @@
       "rm *": "deny"
     },
     "publish": "ask",
+    "http_request": "ask",
     "browser_read": "allow",
     "browser_write": "ask"
   },

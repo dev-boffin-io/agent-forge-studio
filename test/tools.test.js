@@ -19,15 +19,15 @@ const errMsg = (id, name) => ({ role: 'tool', tool_name: name, tool_call_id: id,
 
 test('toolDefsFor: the build agent sees the core toolset', () => {
   const defs = names(tools.toolDefsFor(agents.getAgent('build'), ctx.cfg.loadConfig(), { isChild: false }));
-  for (const t of ['list_files', 'glob', 'grep', 'read_file', 'write_file', 'edit_file', 'delete_file', 'bash', 'todo_write', 'task', 'webfetch', 'websearch', 'question']) {
+  for (const t of ['list_files', 'glob', 'grep', 'read_file', 'write_file', 'edit_file', 'delete_file', 'bash', 'todo_write', 'task', 'webfetch', 'websearch', 'http_request', 'question']) {
     assert.ok(defs.includes(t), `build should see ${t}`);
   }
 });
 
 test('toolDefsFor: denied tools are hidden from the model', () => {
-  const custom = { name: 'locked', permission: { edit: 'deny', bash: 'deny', webfetch: 'deny', websearch: 'deny' } };
+  const custom = { name: 'locked', permission: { edit: 'deny', bash: 'deny', webfetch: 'deny', websearch: 'deny', http_request: 'deny' } };
   const defs = names(tools.toolDefsFor(custom, ctx.cfg.loadConfig(), { isChild: false }));
-  for (const t of ['write_file', 'edit_file', 'delete_file', 'bash', 'webfetch', 'websearch']) {
+  for (const t of ['write_file', 'edit_file', 'delete_file', 'bash', 'webfetch', 'websearch', 'http_request']) {
     assert.ok(!defs.includes(t), `locked should not see ${t}`);
   }
   assert.ok(defs.includes('read_file'));
