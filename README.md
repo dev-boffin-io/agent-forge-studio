@@ -26,6 +26,7 @@ Key fields:
 - `pexelsApiKey` / `pixabayApiKey` — optional stock-footage API keys. Keyless public Pexels/Pixabay search and Wikimedia Commons work without them; paste keys in **Settings → Video & stock footage** or set `PEXELS_API_KEY` / `PIXABAY_API_KEY`.
 - `voiceRate` / `voicePitch` / `voiceVolume` — edge-tts prosody (defaults `-4%`, `+0Hz`, `+0%`).
 - `music` — local background music: `{ "enabled": true, "dir": "music", "volume": 0.12, "duck": true, "fadeSeconds": 2 }`.
+- `wan2gp` — a local or remote **Wan2GP MCP server** for image / video / audio generation (see the section below).
 - `youtube` — your Google OAuth **client id + secret** for the channel tools. You can either
   put them here or click through the UI's YouTube setup; keep the real secret out of git.
 - `facebook` / `instagram` — the Meta app **client id + secret** used by Facebook Pages and
@@ -111,6 +112,69 @@ use Pages your logged-in account already administers.
 - `node scripts/check.js` — syntax + smoke check
 - `npm test` — run tests
 - `npm run build` — Node SEA single executable
+
+## Image, video and audio generation (Wan2GP MCP)
+
+The agent can generate **images, video clips and audio** with [Wan2GP / WanGP](https://github.com/deepbeepmeep/WanGP)
+(Wan 2.x, LTX-2, Flux, Qwen Image and many more), either on **this machine** or on a **remote GPU box**. The integration uses
+WanGP through its MCP server; the models run in Wan2GP's own process, nothing heavy runs inside the studio. Use of WanGP is
+subject to its own terms and licence; please read them before building anything commercial on it.
+
+**1. Start Wan2GP's MCP server** (on the GPU machine):
+```bash
+python wgp.py --mcp-webui                       # MCP next to the normal web UI, http://127.0.0.1:8000/mcp
+# or headless:
+python wgp.py --mcp --mcp-transport streamable-http --mcp-host 127.0.0.1 --mcp-port 7866
+```
+For a **remote** server use `--mcp-host 0.0.0.0` (or an SSH tunnel / VPN / reverse proxy) and only on a network you trust:
+anyone who can reach the endpoint can queue and cancel jobs.
+
+**2. Point the studio at it** — **Settings → Image / video / audio generation (Wan2GP MCP)**: set *enabled* to true, paste the
+URL (`http://127.0.0.1:8000/mcp` for local, `http://gpu-box:7866/mcp` for remote) and press **Test Wan2GP connection**.
+Or in `config.json`:
+```json
+"wan2gp": {
+  "enabled": true,
+  "url": "http://gpu-box:7866/mcp",
+  "token": "",
+  "timeoutMs": 1800000,
+  "defaults": {
+    "image": { "model_type": "…", "resolution": "1024x1024" },
+    "video": { "model_type": "…", "resolution": "832x480" },
+    "audio": { "model_type": "…" }
+  }
+}
+```
+`WAN2GP_MCP_URL` and `WAN2GP_MCP_TOKEN` in the environment override the URL/token; setting `WAN2GP_MCP_URL` also enables the
+integration when `enabled` is omitted from config. `token` (or any entry in `headers`) is sent as an `Authorization: Bearer …`
+header, which is what you need behind a reverse proxy; it is masked in the browser and stored with the other secrets.
+
+**Tools** the agent gets:
+
+| Tool | What it does |
+| --- | --- |
+| `wan2gp_models` | list/search the server's models (`kind`: image / video / audio, `query`) so the agent picks a valid `model_type` |
+| `image_generate` | text-to-image (optional `reference_images`) → `generated/image/…` |
+| `video_generate` | text-to-video, or image-to-video with `start_image` / `end_image` / `reference_images` / `audio`; `seconds`, `fps` → `generated/video/…` |
+| `audio_generate` | speech / music / sound with a Wan2GP audio model (optional `audio` sample) → `generated/audio/…` |
+
+All generators take `prompt`, `model_type`, `negative_prompt`, `resolution` (`1280x720`), `seed`, `steps`, `out` and a `settings`
+object that is passed straight to WanGP for any advanced option (explicit arguments win over `settings`, which wins over
+`wan2gp.defaults.<kind>`). With no model given, image/video use the server's own `gen_image` / `gen_video` template (Wan2GP API
+v2.1); audio always needs a model. Generators use the `bash` permission category, so by default they **ask** before running (a
+generation occupies the GPU for seconds to many minutes); allow them with e.g.
+`"permission": { "bash": { "image_generate": "allow" } }`. `wan2gp_models` is read-only.
+
+**How it works.** The studio connects over MCP Streamable HTTP, submits `wangp_generate` asynchronously and long-polls the job
+(servers that refuse `wait=false` without `--mcp-async` are handled with one blocking call), then downloads the finished files
+into the workspace from the transfer URL the server returns. Downloads and uploads always target the URL you configured: a host
+or redirect named in a reply is ignored. Input images/audio are uploaded to the server's gallery first. Cancelling the agent turn cancels the job on the server. The tool API generation (v2.1 / v2 / v1) is detected automatically.
+
+**Limits.**
+- HTTP only (`/mcp`); Wan2GP's stdio transport is not supported. Wan2GP's own OAuth mode (`--mcp-auth`) is not supported either: run it on a trusted network/VPN, or behind a proxy that accepts a static Bearer token.
+- Inputs are mapped to the WanGP settings `image_start`, `image_end`, `image_refs` and `audio_guide`. If a model needs something else, pass it through `settings`.
+- `seconds` becomes `video_length: "<n>s"` for video and `duration_seconds` for audio; use `settings` to override if a model differs.
+- Only the output files are used; Wan2GP's previews, queue and gallery stay on the server.
 
 ## Video creation (Auto-Forge) — workers
 

@@ -122,7 +122,47 @@ function openSettings() {
   $('sMusicVolume').value = music.volume == null ? '' : music.volume;
   $('sMusicDuck').value = String(music.duck !== false);
   $('sMusicFade').value = music.fadeSeconds == null ? '' : music.fadeSeconds;
+  const wan = c.wan2gp || {};
+  const wd = wan.defaults || {};
+  $('sWanEnabled').value = String(wan.enabled === true);
+  $('sWanUrl').value = wan.url || '';
+  $('sWanToken').value = wan.token || '';
+  $('sWanTimeoutMin').value = wan.timeoutMs ? Math.round(wan.timeoutMs / 60000) : '';
+  $('sWanModelImage').value = (wd.image && wd.image.model_type) || '';
+  $('sWanModelVideo').value = (wd.video && wd.video.model_type) || '';
+  $('sWanModelAudio').value = (wd.audio && wd.audio.model_type) || '';
+  $('wanTestResult').textContent = '';
   if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+}
+
+/** Form values of the Wan2GP block as a config patch (other keys of defaults.* typed by hand in config.json are kept). */
+function wan2gpFromForm() {
+  const old = (state.config && state.config.wan2gp) || {};
+  const defaults = JSON.parse(JSON.stringify(old.defaults || {}));
+  for (const [kind, id] of [['image', 'sWanModelImage'], ['video', 'sWanModelVideo'], ['audio', 'sWanModelAudio']]) {
+    const v = $(id).value.trim();
+    const d = defaults[kind] || {};
+    if (v) d.model_type = v; else delete d.model_type;
+    if (Object.keys(d).length) defaults[kind] = d; else delete defaults[kind];
+  }
+  const minutes = Number($('sWanTimeoutMin').value);
+  return {
+    enabled: $('sWanEnabled').value === 'true',
+    url: $('sWanUrl').value.trim(),
+    token: $('sWanToken').value.trim(),
+    timeoutMs: minutes > 0 ? Math.round(minutes * 60000) : 1800000,
+    defaults,
+  };
+}
+
+async function testWan2gp() {
+  const out = $('wanTestResult');
+  out.textContent = 'connecting…';
+  try {
+    const r = await api('/api/wan2gp/test', { method: 'POST', body: JSON.stringify({ wan2gp: wan2gpFromForm() }) });
+    if (!r.ok) { out.textContent = '✗ ' + r.error; return; }
+    out.textContent = `✓ connected to ${r.url} (${r.local ? 'local' : 'remote'}, tool API v${r.apiVersion}, ${r.tools.length} tools)` + (r.modelsReachable === false ? ` — but model list failed: ${r.modelsError}` : '');
+  } catch (e) { out.textContent = '✗ ' + e.message; }
 }
 
 async function resetSettings() {
@@ -190,6 +230,7 @@ async function saveSettings() {
     voiceRate: $('sVoiceRate').value.trim() || undefined,
     voicePitch: $('sVoicePitch').value.trim() || undefined,
     voiceVolume: $('sVoiceVolume').value.trim() || undefined,
+    wan2gp: wan2gpFromForm(),
     music: {
       enabled: $('sMusicEnabled').value !== 'false',
       dir: $('sMusicDir').value.trim() || 'music',
@@ -1382,6 +1423,7 @@ $('saveConfig').addEventListener('click', saveConfig);
 $('settingsBtn').addEventListener('click', openSettings);
 if ($('settingsCancel')) $('settingsCancel').addEventListener('click', () => $('settingsDlg').close());
 if ($('settingsReset')) $('settingsReset').addEventListener('click', () => resetSettings().catch((e) => setStatus(e.message, 'err')));
+if ($('wanTest')) $('wanTest').addEventListener('click', () => testWan2gp());
 if ($('settingsSave')) $('settingsSave').addEventListener('click', () => saveSettings().catch((e) => setStatus(e.message, 'err')));
 $('refreshModels').addEventListener('click', loadModels);
 $('workDir').addEventListener('click', changeDir);

@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process');
 const cfg = require('./lib/config');
 const llm = require('./lib/llm');
 const mcp = require('./lib/mcp');
+const wan2gp = require('./lib/wan2gp');
 const lsp = require('./lib/lsp');
 const snapshot = require('./lib/snapshot');
 const skills = require('./lib/skills');
@@ -272,6 +273,15 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/mcp' && method === 'GET') {
     await mcp.ensureStarted(cfg.loadConfig());
     return sendJson(res, 200, { servers: mcp.status() });
+  }
+  // Settings → Wan2GP "Test connection": uses the form values (not yet saved); a masked token means "keep the stored one"
+  if (pathname === '/api/wan2gp/test' && method === 'POST') {
+    const body = await readBody(req);
+    const c = cfg.loadConfig();
+    const old = c.wan2gp || {};
+    const w = { ...old, ...((body && body.wan2gp) || {}), enabled: true };
+    if (typeof w.token === 'string' && w.token.startsWith('••••')) w.token = old.token || '';
+    return sendJson(res, 200, await wan2gp.status({ ...c, wan2gp: w }));
   }
   if (pathname === '/api/mcp/reload' && method === 'POST') return sendJson(res, 200, { servers: await mcp.reload(cfg.loadConfig()) });
 

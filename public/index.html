@@ -277,6 +277,21 @@
       <label><span>Duck under voice</span><select id="sMusicDuck"><option value="true">true</option><option value="false">false</option></select></label>
       <label><span>Music fade (seconds)</span><input id="sMusicFade" type="number" min="0" max="30" step="0.5" placeholder="2" /></label>
     </div>
+    <h4>Image / video / audio generation (Wan2GP MCP)</h4>
+    <p class="hint-line">Connects to a <b>local or remote</b> <a href="https://github.com/deepbeepmeep/WanGP" target="_blank" rel="noopener">Wan2GP</a> server through its MCP endpoint; the models run on that machine's GPU. Start Wan2GP with <code>python wgp.py --mcp-webui</code> (default <code>http://127.0.0.1:8000/mcp</code>) or headless <code>python wgp.py --mcp --mcp-transport streamable-http --mcp-host 0.0.0.0 --mcp-port 7866</code>. For a remote server use its URL; only expose it on a trusted network/VPN. Wan2GP's own OAuth mode (<code>--mcp-auth</code>) is not supported here. Enables the <code>image_generate</code>, <code>video_generate</code>, <code>audio_generate</code> and <code>wan2gp_models</code> tools. Wan2GP usage is subject to its own terms.</p>
+    <div class="settings-grid">
+      <label><span>Wan2GP enabled</span><select id="sWanEnabled"><option value="false">false</option><option value="true">true</option></select></label>
+      <label><span>MCP URL (local or remote)</span><input id="sWanUrl" type="text" spellcheck="false" placeholder="http://127.0.0.1:8000/mcp" /></label>
+      <label><span>Bearer token (optional, for a proxy)</span><input id="sWanToken" type="password" spellcheck="false" autocomplete="off" placeholder="leave empty if not needed" /></label>
+      <label><span>Max wait per generation (minutes)</span><input id="sWanTimeoutMin" type="number" min="1" max="720" step="1" placeholder="30" /></label>
+      <label><span>Default image model_type</span><input id="sWanModelImage" type="text" spellcheck="false" placeholder="empty = server template gen_image" /></label>
+      <label><span>Default video model_type</span><input id="sWanModelVideo" type="text" spellcheck="false" placeholder="empty = server template gen_video" /></label>
+      <label><span>Default audio model_type</span><input id="sWanModelAudio" type="text" spellcheck="false" placeholder="required for audio (see wan2gp_models)" /></label>
+    </div>
+    <div class="row">
+      <button id="wanTest" class="btn small" type="button">Test Wan2GP connection</button>
+      <span id="wanTestResult" class="hint-line"></span>
+    </div>
     <label class="settings-block"><span>systemPrompt</span><textarea id="sSystemPrompt" rows="6" spellcheck="false"></textarea></label>
     <div class="row dlg-actions">
       <button id="settingsReset" class="btn small ghost" type="button">Reset to defaults</button>
