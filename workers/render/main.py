@@ -17,7 +17,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -25,7 +27,17 @@ from pydantic import BaseModel
 
 import core
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import jobs
+
 app = FastAPI(title="youtube-forge render worker")
+
+_JOBS = jobs.JobRegistry(
+    "render",
+    slots=max(1, int(os.environ.get("YT_RENDER_JOBS", "1"))),
+    queue_wait=float(os.environ.get("YT_RENDER_QUEUE_WAIT", "900")),
+)
+_SYNC_WAIT = float(os.environ.get("YT_RENDER_WAIT", "3600"))
 
 
 class Shot(BaseModel):
@@ -56,11 +68,19 @@ class ThumbReq(BaseModel):
     out: str | None = None
 
 
+def _unique(default_dir_name: str, stem: str, suffix: str) -> Path:
+    return Path(tempfile.gettempdir()) / default_dir_name / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}"
+
+
 def _render_out(req: RenderReq) -> Path:
+    """Explicit `out` (or YT_RENDER_OUT) is honoured as-is; otherwise every request gets its own
+    file. Callers must read the path from the response's `video` field, not assume `out.mp4`."""
     if req.out:
         p = Path(req.out)
+    elif os.environ.get("YT_RENDER_OUT"):
+        p = Path(os.environ["YT_RENDER_OUT"])
     else:
-        p = Path(os.environ.get("YT_RENDER_OUT", os.path.join(tempfile.gettempdir(), "ytforge-render", "out.mp4")))
+        p = _unique("ytforge-render", "out", ".mp4")
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -76,13 +96,13 @@ def _usable(binary: str) -> bool:
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "ffmpeg": _usable("ffmpeg") and _usable("ffprobe")}
+    return {"ok": True, "ffmpeg": _usable("ffmpeg") and _usable("ffprobe"), "jobs": _JOBS.snapshot()}
 
 
-@app.post("/render")
-def render(req: RenderReq) -> dict:
+def _render_job(req: RenderReq, update) -> dict:
+    update(0.1)
     try:
-        return core.render(
+        result = core.render(
             [s.model_dump() for s in (req.shots or [])], req.audio, _render_out(req),
             aspect=req.aspect, short_side=req.resolution,
             music=req.music, music_volume=req.musicVolume if req.musicVolume is not None else 0.12,
@@ -90,19 +110,90 @@ def render(req: RenderReq) -> dict:
             fade_seconds=req.fadeSeconds if req.fadeSeconds is not None else 2.0,
         )
     except core.RenderError as e:
-        raise HTTPException(status_code=e.status, detail=str(e))
+        raise jobs.JobError(str(e), e.status) from e
+    update(0.95)
+    return result
+
+
+@app.post("/jobs", status_code=202)
+def start_render(req: RenderReq) -> dict:
+    return _JOBS.start(lambda update: _render_job(req, update), "render")
+
+
+@app.get("/jobs/{job_id}")
+def render_job_status(job_id: str) -> dict:
+    job = _JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown render job")
+    return job
+
+
+@app.post("/render")
+def render(req: RenderReq) -> dict:
+    started = _JOBS.start(lambda update: _render_job(req, update), "render")
+    job = _JOBS.wait(started["jobId"], _SYNC_WAIT)
+    if not job:
+        raise HTTPException(status_code=404, detail="render job disappeared")
+    if job["status"] == "failed":
+        raise HTTPException(status_code=job.get("statusCode") or 500, detail=job["error"] or "render failed")
+    return job["result"]
+
+
+_FONT_CANDIDATES = (
+    "DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/system/fonts/Roboto-Bold.ttf",
+)
+
+
+def _font(size: int):
+    """A scalable font if one exists. The old fallback was PIL's fixed ~10 px bitmap font, which made
+    the thumbnail text microscopic on machines without DejaVu (Termux/proot)."""
+    from PIL import ImageFont
+    for name in _FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)      # Pillow >= 10.1: scalable built-in font
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _wrap(draw, text: str, font, max_width: int, max_lines: int) -> list[str]:
+    lines: list[str] = []
+    cur = ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if cur and draw.textlength(trial, font=font) > max_width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip(" .,") + "…"
+    return lines
 
 
 @app.post("/thumbnail")
 def thumbnail(req: ThumbReq) -> dict:
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
     except ImportError as e:  # pragma: no cover - depends on the worker env
         raise HTTPException(status_code=503, detail=f"pillow is not installed: {e}")
 
-    out = Path(req.out) if req.out else Path(
-        os.environ.get("YT_THUMB_OUT", os.path.join(tempfile.gettempdir(), "ytforge-render", "thumbnail.png"))
-    )
+    if req.out:
+        out = Path(req.out)
+    elif os.environ.get("YT_THUMB_OUT"):
+        out = Path(os.environ["YT_THUMB_OUT"])
+    else:
+        out = _unique("ytforge-render", "thumbnail", ".png")
     out.parent.mkdir(parents=True, exist_ok=True)
 
     img = Image.new("RGB", (1280, 720), (31, 111, 235))
@@ -111,16 +202,27 @@ def thumbnail(req: ThumbReq) -> dict:
     for i in range(720):
         draw.line([(0, i), (1280, i - 200)], fill=(20 + i % 40, 90 + i % 30, 200))
 
-    try:
-        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 84)
-    except Exception:
-        font = ImageFont.load_default()
-
-    text = (req.title or "Untitled").strip()
-    words = " ".join(text.split()[:5])
-    draw.text((64, 300), words or "Auto-Forge", fill=(255, 255, 255), font=font)
+    margin = 64
+    text = " ".join((req.title or "").split()) or "Auto-Forge"
+    size, lines = 96, []
+    while size >= 48:                       # shrink until the title fits in 3 lines
+        font = _font(size)
+        lines = _wrap(draw, text, font, 1280 - 2 * margin, 3)
+        if all(draw.textlength(l, font=font) <= 1280 - 2 * margin for l in lines):
+            break
+        size -= 8
+    line_h = int(size * 1.2)
+    y = max(margin, (720 - line_h * len(lines)) // 2 - 20)
+    for line in lines:
+        draw.text((margin, y), line, fill=(255, 255, 255), font=font)
+        y += line_h
     if req.subtitle:
-        draw.text((64, 620), req.subtitle[:80], fill=(255, 255, 255), font=ImageFont.load_default())
+        draw.text((margin, 620), req.subtitle[:80], fill=(255, 255, 255), font=_font(36))
 
-    img.save(out, "PNG")
+    tmp = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.png'}")
+    try:
+        img.save(tmp, "PNG")
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return {"thumbnail": str(out), "format": "png", "stub": False}
