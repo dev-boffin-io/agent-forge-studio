@@ -40,6 +40,18 @@
     "render": "http://127.0.0.1:8102",
     "captions": "http://127.0.0.1:8103"
   },
+  "wan2gp": {
+    "url": "http://127.0.0.1:8000/mcp",
+    "token": "",
+    "timeoutMs": 1800000,
+    "defaults": {
+      "image": {},
+      "video": {},
+      "audio": {
+        "model_type": ""
+      }
+    }
+  },
   "skills": {
     "paths": []
   },
