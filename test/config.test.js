@@ -69,8 +69,8 @@ test('loadConfig: defaults, global and local layers', () => {
 });
 
 
-test('loadConfig: music, stock and http defaults merge with partial overrides', () => {
-  fs.writeFileSync(path.join(ctx.studioDir, 'config.json'), JSON.stringify({ music: { volume: 0.2 }, stockFootage: { maxClipSeconds: 12 }, http: { allowEnv: ['TOKEN'] } }), 'utf8');
+test('loadConfig: music, stock, http and worker defaults merge with partial overrides', () => {
+  fs.writeFileSync(path.join(ctx.studioDir, 'config.json'), JSON.stringify({ music: { volume: 0.2 }, stockFootage: { maxClipSeconds: 12 }, http: { allowEnv: ['TOKEN'] }, workers: { captions: 'http://w:3' } }), 'utf8');
   const merged = cfg.loadConfig();
   assert.equal(merged.music.volume, 0.2);
   assert.equal(merged.music.dir, 'music');
@@ -79,6 +79,8 @@ test('loadConfig: music, stock and http defaults merge with partial overrides', 
   assert.equal(merged.stockFootage.maxClipMB, 60);
   assert.deepEqual(merged.http.allowEnv, ['TOKEN']);
   assert.equal(merged.http.maxBytes, 2 * 1024 * 1024);
+  assert.equal(merged.workers.captions, 'http://w:3');
+  assert.equal(merged.workers.render, 'http://127.0.0.1:8102');
   assert.equal(merged.voiceRate, '-4%');
   fs.rmSync(path.join(ctx.studioDir, 'config.json'));
 });

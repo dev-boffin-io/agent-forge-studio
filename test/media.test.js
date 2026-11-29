@@ -157,29 +157,56 @@ test('tools: tts_synth surfaces a worker error instead of a stub', async () => {
   });
 });
 
-test('tools: render_video resolves shot paths and posts them to the render worker', async () => {
+test('tools: render_video starts a job and polls it instead of holding one long request', async () => {
   const f = path.join(dir, 'shot.mp4');
   fs.writeFileSync(f, 'x');
+  const calls = [];
   await withMockFetch(async (url, opts) => {
-    assert.ok(String(url).endsWith('/render'), `route: ${url}`);
-    const body = JSON.parse(opts.body);
-    assert.equal(body.shots.length, 1);
-    assert.equal(body.shots[0].file, f, 'workspace-relative path resolved to absolute');
-    return jsonResponse({ video: '/abs/out.mp4', duration: 10, stub: false });
+    const u = String(url);
+    if (u.endsWith('/jobs') && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.shots.length, 1);
+      assert.equal(body.shots[0].file, f, 'workspace-relative path resolved to absolute');
+      calls.push('start');
+      return jsonResponse({ jobId: 'render-1', status: 'queued', pollAfterMs: 10 });
+    }
+    assert.ok(u.endsWith('/jobs/render-1'), `route: ${u}`);
+    calls.push('status');
+    return jsonResponse({ jobId: 'render-1', status: 'succeeded', result: { video: '/abs/out.mp4', duration: 10, stub: false } });
   }, async () => {
     const res = await tools.executeTool('render_video', JSON.stringify({ shots: [{ file: 'shot.mp4', start: 0, end: 5 }], audio: null }), { cfg: {} });
     assert.equal(res.error, false);
     const parsed = JSON.parse(res.content);
     assert.equal(parsed.video, '/abs/out.mp4');
     assert.equal(parsed.stub, false);
+    assert.deepEqual(calls, ['start', 'status']);
+  });
+});
+
+test('tools: render_start and render_status expose the job handle', async () => {
+  await withMockFetch(async (url, opts) => {
+    if (String(url).endsWith('/jobs') && opts.method === 'POST') {
+      return jsonResponse({ jobId: 'render-2', status: 'queued', pollAfterMs: 10 });
+    }
+    return jsonResponse({ jobId: 'render-2', status: 'running', progress: 0.4, result: null });
+  }, async () => {
+    const started = await tools.executeTool('render_start', JSON.stringify({ shots: [], audio: null }), { cfg: {} });
+    assert.equal(started.error, false);
+    assert.equal(JSON.parse(started.content).jobId, 'render-2');
+    const polled = await tools.executeTool('render_status', JSON.stringify({ jobId: 'render-2' }), { cfg: {} });
+    const body = JSON.parse(polled.content);
+    assert.equal(body.status, 'running');
+    assert.equal(body.progress, 0.4);
   });
 });
 
 test('tools: workerUrl reads config with sensible localhost defaults', () => {
   assert.equal(tools.workerUrl({}, 'tts'), 'http://127.0.0.1:8101');
   assert.equal(tools.workerUrl({}, 'render'), 'http://127.0.0.1:8102');
+  assert.equal(tools.workerUrl({}, 'captions'), 'http://127.0.0.1:8103');
   assert.equal(tools.workerUrl({ ttsWorkerUrl: 'http://host:9000/' }, 'tts'), 'http://host:9000');
   assert.equal(tools.workerUrl({ workers: { render: 'http://w:1' } }, 'render'), 'http://w:1');
+  assert.equal(tools.workerUrl({ workers: { captions: 'http://w:2' } }, 'captions'), 'http://w:2');
 });
 
 // ---- standalone tools (usable from chat without the Auto-Forge state machine) ---------------
@@ -234,4 +261,92 @@ test('tools: find_stock_footage runs standalone with a provider key (mocked)', a
     assert.equal(parsed.provider, 'pexels');
     assert.equal(parsed.count, 1);
   });
+});
+
+test('tools: workers get their own timeouts — a render is not cut off at the LLM request budget', () => {
+  assert.equal(tools.workerTimeoutMs({}, 'tts'), 600000);
+  assert.equal(tools.workerTimeoutMs({}, 'render'), 1800000);
+  assert.equal(tools.workerTimeoutMs({}, 'captions'), 1800000);
+  assert.equal(tools.workerTimeoutMs({ requestTimeoutMs: 600000 }, 'render'), 1800000);
+  assert.equal(tools.workerTimeoutMs({ captionsTimeoutMs: 120000 }, 'captions'), 120000);
+  assert.equal(tools.workerTimeoutMs({ requestTimeoutMs: 3600000 }, 'render'), 3600000);
+  assert.equal(tools.workerTimeoutMs({ requestTimeoutMs: 120000 }, 'tts'), 120000);
+  assert.equal(tools.workerTimeoutMs({ renderTimeoutMs: 90000 }, 'render'), 90000);
+  assert.equal(tools.workerTimeoutMs({ ttsTimeoutMs: 45000, requestTimeoutMs: 600000 }, 'tts'), 45000);
+});
+
+test('tools: captions_generate starts a real job and returns relative caption paths', async () => {
+  const audio = path.join(dir, 'voice.mp3');
+  fs.writeFileSync(audio, 'x');
+  const calls = [];
+  await withMockFetch(async (url, opts) => {
+    const u = String(url);
+    if (u.endsWith('/jobs') && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.audio, audio);
+      assert.equal(body.out, path.join(dir, 'subs', 'demo'));
+      assert.equal(body.lang, 'en');
+      assert.equal(body.wordTimestamps, true);
+      calls.push('start');
+      return jsonResponse({ jobId: 'cap-1', status: 'queued', pollAfterMs: 10 });
+    }
+    assert.ok(u.endsWith('/jobs/cap-1'), `route: ${u}`);
+    calls.push('status');
+    return jsonResponse({
+      jobId: 'cap-1', status: 'succeeded',
+      result: {
+        srt: path.join(dir, 'subs/demo.srt'), vtt: path.join(dir, 'subs/demo.vtt'),
+        json: path.join(dir, 'subs/demo.captions.json'),
+        segments: 2, words: 5, language: 'en', model: 'base', stub: false,
+      },
+    });
+  }, async () => {
+    const res = await tools.executeTool('captions_generate', JSON.stringify({ audio: 'voice.mp3', out: 'subs/demo', lang: 'en', wordTimestamps: true }), { cfg: {} });
+    assert.equal(res.error, false);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.srt, path.join('subs', 'demo.srt'));
+    assert.equal(parsed.vtt, path.join('subs', 'demo.vtt'));
+    assert.equal(parsed.json, path.join('subs', 'demo.captions.json'));
+    assert.equal(parsed.words, 5);
+    assert.equal(parsed.stub, false);
+    assert.deepEqual(calls, ['start', 'status']);
+  });
+});
+
+test('tools: captions_start and captions_status expose the job handle', async () => {
+  await withMockFetch(async (url, opts) => {
+    if (String(url).endsWith('/jobs') && opts.method === 'POST') {
+      return jsonResponse({ jobId: 'cap-2', status: 'queued', pollAfterMs: 10 });
+    }
+    return jsonResponse({
+      jobId: 'cap-2', status: 'running', progress: 0.5, result: null,
+    });
+  }, async () => {
+    const started = await tools.executeTool('captions_start', JSON.stringify({ audio: 'voice.mp3' }), { cfg: {} });
+    assert.equal(started.error, false);
+    assert.equal(JSON.parse(started.content).jobId, 'cap-2');
+    const polled = await tools.executeTool('captions_status', JSON.stringify({ jobId: 'cap-2' }), { cfg: {} });
+    const body = JSON.parse(polled.content);
+    assert.equal(body.status, 'running');
+    assert.equal(body.progress, 0.5);
+  });
+});
+
+test('tools: captions_generate surfaces a failed job instead of inventing files', async () => {
+  await withMockFetch(async (url, opts) => {
+    if (String(url).endsWith('/jobs') && opts.method === 'POST') {
+      return jsonResponse({ jobId: 'cap-3', status: 'queued', pollAfterMs: 10 });
+    }
+    return jsonResponse({ jobId: 'cap-3', status: 'failed', error: 'whisper CLI not found', statusCode: 503 });
+  }, async () => {
+    const res = await tools.executeTool('captions_generate', JSON.stringify({ audio: 'voice.mp3' }), { cfg: {} });
+    assert.equal(res.error, true);
+    assert.match(res.content, /whisper CLI not found/);
+  });
+});
+
+test('tools: captions tools are no longer placeholders', () => {
+  assert.doesNotMatch(tools.PLATFORM_TOOLS.captions_generate.description, /PLACEHOLDER/);
+  assert.ok(tools.byName.get('captions_start'));
+  assert.ok(tools.byName.get('captions_status'));
 });

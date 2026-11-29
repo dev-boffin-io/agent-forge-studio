@@ -37,7 +37,8 @@
   "pixabayApiKey": "",
   "workers": {
     "tts": "http://127.0.0.1:8101",
-    "render": "http://127.0.0.1:8102"
+    "render": "http://127.0.0.1:8102",
+    "captions": "http://127.0.0.1:8103"
   },
   "skills": {
     "paths": []
