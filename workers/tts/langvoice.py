@@ -31,7 +31,7 @@ VOICES = {
 }
 try:
     VOICES.update(json.loads(os.environ.get("YT_TTS_VOICES", "{}")))
-except ValueError:
+except (ValueError, TypeError):      # bad JSON, or JSON that is not an object
     pass
 
 # (language, first, last) code-point ranges
@@ -43,13 +43,18 @@ _RANGES = [
     ("ar", 0x0600, 0x06FF), ("ar", 0x0750, 0x077F), ("ar", 0xFB50, 0xFDFF), ("ar", 0xFE70, 0xFEFF),
     ("ko", 0xAC00, 0xD7AF), ("ko", 0x1100, 0x11FF), ("ko", 0x3130, 0x318F),
     ("kana", 0x3040, 0x30FF), ("han", 0x4E00, 0x9FFF), ("han", 0x3400, 0x4DBF),
-    ("latin", 0x0041, 0x005A), ("latin", 0x0061, 0x007A), ("latin", 0x00C0, 0x024F),
+    ("latin", 0x0041, 0x005A), ("latin", 0x0061, 0x007A), ("latin", 0x00C0, 0x024F), ("latin", 0x1E00, 0x1EFF),
 ]
 _URDU_ONLY = set("ٹڈڑںھے")
 _DEVANAGARI_HINTS = {"hi", "mr", "ne"}
 
-_SENTENCE_SPLIT = re.compile(r"(?<=[.!?।॥。！？؟…])\s+|\n+")
+# CJK full stops are not followed by a space, so they split on their own (zero-width match)
+_SENTENCE_SPLIT = re.compile(r"(?<=[。！？])|(?<=[.!?।॥！？؟…])\s+|\n+")
 MAX_CHARS = int(os.environ.get("YT_TTS_CHUNK", "1500"))
+# A sentence is read with its native voice when at least this share of its letters is non-Latin.
+# Native voices can still pronounce embedded English words ("আজ আমরা Git শিখব"), but an English voice
+# cannot read Bengali/Hindi/... at all, so the tie must go to the native script.
+NATIVE_SHARE = float(os.environ.get("YT_TTS_NATIVE_SHARE", "0.25"))
 
 
 def script_of(ch: str) -> str | None:
@@ -69,6 +74,11 @@ def classify(sentence: str) -> str | None:
             counts[s] = counts.get(s, 0) + 1
     if not counts:
         return None
+    latin = counts.pop("latin", 0)
+    if not counts:
+        return "latin"
+    if latin and sum(counts.values()) / (sum(counts.values()) + latin) < NATIVE_SHARE:
+        return "latin"                   # a few foreign letters inside an otherwise Latin sentence
     if "kana" in counts:
         return "ja"                      # Japanese mixes kana with Han
     best = max(counts, key=lambda k: counts[k])
@@ -86,7 +96,13 @@ def split_sentences(text: str) -> list[str]:
 def _hard_split(sentence: str, limit: int) -> list[str]:
     """Break an over-long sentence at commas/spaces so no chunk exceeds `limit`."""
     out, cur = [], ""
-    for piece in re.split(r"(?<=[,;:،、])\s*|\s+", sentence):
+    for piece in re.split(r"(?<=[,;:،、，；：])\s*|\s+", sentence):
+        while len(piece) > limit:            # no separator at all: cut by length
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(piece[:limit])
+            piece = piece[limit:]
         if cur and len(cur) + len(piece) + 1 > limit:
             out.append(cur)
             cur = piece

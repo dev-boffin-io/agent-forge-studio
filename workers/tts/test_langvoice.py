@@ -51,6 +51,21 @@ class Plan(unittest.TestCase):
     def test_punctuation_only_is_dropped(self):
         self.assertEqual(lv.plan("... !!! ---"), [])
 
+    def test_cjk_sentences_split_without_spaces(self):
+        self.assertEqual(lv.split_sentences("你好。我是小明！很高兴认识你。"), ["你好。", "我是小明！", "很高兴认识你。"])
+
+    def test_embedded_english_words_do_not_flip_bengali_to_english(self):
+        self.assertEqual(lv.classify("আজ আমরা YouTube channel এর জন্য Git repository শিখব।"), "bn")
+        self.assertEqual(lv.classify("Please open the settings and press আমি"), "latin")
+
+    def test_text_without_any_separator_still_respects_the_limit(self):
+        chunks = lv.plan("你好" * 2000, limit=500)
+        self.assertTrue(all(len(c["text"]) <= 500 for c in chunks))
+        self.assertEqual(sum(len(c["text"].replace(" ", "")) for c in chunks), 4000)
+
+    def test_vietnamese_extended_latin_is_recognised(self):
+        self.assertEqual(lv.classify("ếệỗ"), "latin")
+
 
 if __name__ == "__main__":
     unittest.main()

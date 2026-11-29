@@ -1,4 +1,4 @@
 fastapi
 uvicorn
 pydantic
-edge-tts
+edge-tts>=7.0

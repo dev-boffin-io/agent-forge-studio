@@ -75,6 +75,34 @@ class PureTests(unittest.TestCase):
         self.assertIn("volume=0.1200", mixed)
         self.assertIn("afade=t=out:st=18.000", mixed)
 
+    def test_one_missing_weight_does_not_disable_the_others(self):
+        clips = [{"file": "a", "duration": 60, "want": 4},
+                 {"file": "b", "duration": 60, "want": None},     # no start/end given
+                 {"file": "c", "duration": 60, "want": 12}]
+        cuts = core.plan_segments(clips, 16.0, seg=6)
+        share = {f: sum(c["dur"] for c in cuts if c["file"] == f) for f in "abc"}
+        self.assertAlmostEqual(sum(share.values()), 16.0, places=3)
+        self.assertLess(share["a"], share["c"])                    # weights still apply
+        self.assertGreater(share["b"], 0)                          # and b is not dropped
+
+    def test_weighted_cuts_follow_segment_length(self):
+        clips = [{"file": f, "duration": 600, "want": 60} for f in "abc"]
+        cuts = core.plan_segments(clips, 180.0, seg=6)
+        self.assertEqual(len(cuts), 30)                            # was 120 one-to-three-second cuts
+        self.assertTrue(all(core.MIN_SEGMENT <= c["dur"] <= 6.5 for c in cuts))
+
+    def test_unknown_clip_duration_loops_instead_of_running_dry(self):
+        cuts = core.plan_segments([{"file": "x", "duration": 0, "want": None}], 12.0, seg=6)
+        self.assertTrue(all(c["loop"] for c in cuts))
+
+    def test_frame_counts_are_cumulative_and_never_short(self):
+        cuts = [{"dur": 7 / 3, "start": 0, "loop": False, "file": "x"} for _ in range(90)]
+        total = 90 * 7 / 3
+        core._assign_frames(cuts, total, fps=30)
+        frames = sum(c["frames"] for c in cuts)
+        self.assertGreaterEqual(frames, round(total * 30))
+        self.assertLessEqual(frames - total * 30, 1.0)             # within one frame, no drift
+
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe unavailable or unusable")
 class RenderTests(unittest.TestCase):
@@ -134,6 +162,44 @@ class RenderTests(unittest.TestCase):
         res = core.render([{"file": str(self.land)}, {"file": str(self.port), "start": 0, "end": 3}],
                           None, out, aspect="16:9", short_side=240)
         self.assertLess(res["duration"], 20)
+
+
+    def test_missing_audio_is_an_error_not_a_silent_video(self):
+        with self.assertRaises(core.RenderError) as cm:
+            core.render([{"file": str(self.land)}], str(self.tmp / "nope.mp3"), self.tmp / "m.mp4", short_side=240)
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_unreadable_audio_is_an_error(self):
+        bad = self.tmp / "bad.mp3"
+        bad.write_bytes(self.audio.read_bytes()[:50])
+        with self.assertRaises(core.RenderError) as cm:
+            core.render([{"file": str(self.land)}], str(bad), self.tmp / "b.mp4", short_side=240)
+        self.assertEqual(cm.exception.status, 422)
+
+    def test_missing_shots_and_music_are_reported(self):
+        res, _ = self._render("16:9", "warn.mp4")
+        self.assertEqual(len(res["missing"]), 1)
+        self.assertTrue(any("not found" in w for w in res["warnings"]))
+        res = core.render([{"file": str(self.land), "start": 0, "end": 5}], str(self.audio),
+                          self.tmp / "nm.mp4", short_side=240, music=str(self.tmp / "gone.mp3"))
+        self.assertIsNone(res["music"])
+        self.assertTrue(any("music" in w for w in res["warnings"]))
+
+    def test_video_is_never_shorter_than_the_voiceover_and_leaves_no_temp_files(self):
+        out = self.tmp / "sync" / "sync.mp4"
+        shots = [{"file": str(self.land), "start": 0, "end": 3}, {"file": str(self.port), "start": 3, "end": 5},
+                 {"file": str(self.land), "start": 5, "end": 9}]
+        core.render(shots, str(self.audio), out, short_side=240)
+        info = core.probe(out)
+        self.assertGreaterEqual(info["duration"], 14.0 - 0.05)
+        self.assertEqual([p.name for p in out.parent.iterdir()], ["sync.mp4"])
+
+    def test_failed_render_does_not_clobber_existing_output(self):
+        out = self.tmp / "keep.mp4"
+        out.write_bytes(b"previous good render")
+        with self.assertRaises(core.RenderError):
+            core.render([{"file": str(self.land)}], str(self.tmp / "nope.mp3"), out)
+        self.assertEqual(out.read_bytes(), b"previous good render")
 
     def test_no_clips_is_an_error(self):
         with self.assertRaises(core.RenderError):
