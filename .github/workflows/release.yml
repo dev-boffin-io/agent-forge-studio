@@ -29,8 +29,31 @@ jobs:
       - run: npm run check
       - run: npm test
 
+  workers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: render worker
+        working-directory: workers/render
+        run: |
+          pip install -r requirements.txt httpx
+          python -m unittest test_core test_api
+      - name: tts worker
+        working-directory: workers/tts
+        run: |
+          pip install -r requirements.txt httpx
+          python -m unittest test_langvoice test_api
+      - name: captions worker
+        working-directory: workers/captions
+        run: |
+          pip install -r requirements.txt httpx
+          python -m unittest test_api
+
   build:
-    needs: check
+    needs: [check, workers]
     strategy:
       fail-fast: false
       matrix:

@@ -114,12 +114,13 @@ use Pages your logged-in account already administers.
 
 ## Video creation (Auto-Forge) — workers
 
-Auto-Forge needs two small local workers plus `ffmpeg`/`ffprobe` on PATH
+Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH
 (`pkg install ffmpeg` on Termux, `apt install ffmpeg` on Debian).
 
 ```bash
-cd workers/tts    && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8101
-cd workers/render && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8102
+cd workers/tts      && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8101
+cd workers/render   && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8102
+cd workers/captions && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8103
 ```
 
 - **Voice / languages** — each sentence's language is detected from its script and spoken with a
@@ -142,5 +143,22 @@ cd workers/render && pip install -r requirements.txt && uvicorn main:app --host 
   into chat and the agent will use `footage_import` (no key, no account). `footage_prepare` can
   re-verify local clips, `music_list` shows available tracks, and `tts_synth` works standalone for
   “voice this text”.
-- Worker tests: `cd workers/render && python -m unittest test_core`,
-  `cd workers/tts && python -m unittest test_langvoice`. JS tests: `npm test`.
+- **Reliability knobs** (worker env): `YT_RENDER_JOBS` (renders at once, default 1 — extra requests
+  queue instead of fighting for RAM), `YT_RENDER_SEGMENT` (b-roll cut length, default 6 s),
+  `YT_TTS_PARALLEL` / `YT_TTS_RETRIES` / `YT_TTS_TIMEOUT` (edge-tts concurrency, retries, per-try timeout).
+  Studio config: `renderTimeoutMs` (default 30 min), `captionsTimeoutMs` (default 30 min) and
+  `ttsTimeoutMs` (default `requestTimeoutMs`).
+  Both workers write the finished file atomically and report `warnings` / `missing` in their JSON; a
+  voiceover path that does not exist is now an error (400/422) instead of a silent video.
+- **Captions** — `captions_generate` writes real `.srt`, `.vtt` and word-level `.captions.json` files
+  through an installed Whisper CLI (`pip install openai-whisper`, or point `YT_CAPTIONS_BIN` at your
+  binary). Tune with `YT_CAPTIONS_MODEL` (default `base`), `YT_CAPTIONS_LANG`,
+  `YT_CAPTIONS_WORD_TIMESTAMPS`, `YT_CAPTIONS_TIMEOUT`, `YT_CAPTIONS_JOBS` and
+  `YT_CAPTIONS_QUEUE_WAIT`; `GET /health` reports whether Whisper was found. For long audio use
+  `captions_start` + `captions_status` (or `render_start` + `render_status` for video) instead of the
+  wait tools: renders and captions now run as background jobs polled by short HTTP requests, so no
+  single request stays open for an hour.
+- Worker tests (need `ffmpeg`; `pip install httpx` for the API tests):
+  `cd workers/render && python -m unittest test_core test_api`,
+  `cd workers/tts && python -m unittest test_langvoice test_api`,
+  `cd workers/captions && python -m unittest test_api`. JS tests: `npm test`.
