@@ -28,6 +28,7 @@ function fake(opts = {}) {
   const calls = [];
   const uploads = [];
   let polls = 0;
+  let busy = opts.busyJobId ? String(opts.busyJobId) : null;
   const asyncAllowed = opts.asyncAllowed !== false;
   const V2_TOOLS = [
     { name: 'wangp_models', inputSchema: { type: 'object', properties: { query: {}, action: {}, arguments: {} } } },
@@ -59,6 +60,7 @@ function fake(opts = {}) {
     calls.push({ name, args });
     if (name === 'wangp_models') return text({ models: [{ model_type: 'ltx2_22B_distilled', name: 'LTX-2', main_output: ['video'] }] });
     if (name === 'wangp_generate') {
+      if (busy) return err(`WanGP session already has a generation in progress (${busy})`);
       if (args.wait === false && !asyncAllowed) return err('wait=false is disabled: launch the server with --mcp-async');
       if (args.wait === false) return text({ job_id: 'job-1', status: 'queued' });
       if (opts.v1) return text({ job_id: 'job-1', status: 'queued' });
@@ -72,6 +74,7 @@ function fake(opts = {}) {
         return text(polls <= (opts.pollsBeforeDone || 1) ? { job_id: a.job_id, status: 'running', progress: { phase: 'inference', status: 'Prompt 1/1 | Denoising' } } : { job_id: a.job_id, ...doneSnapshot() });
       }
       if (args.action === 'cancel_job') {
+        if (busy === a.job_id) busy = null;
         return text({ status: 'cancelling' });
       }
       if (args.action === 'create_file_download') return text({ download_url: `http://${opts.hostInUrl || 'unreachable.invalid:9'}/files/${a.source}?t=1`, filename: 'out.mp4' });
@@ -82,6 +85,7 @@ function fake(opts = {}) {
       return text(polls <= (opts.pollsBeforeDone || 1) ? { job_id: 'job-1', status: 'running' } : { job_id: 'job-1', ...doneSnapshot() });
     }
     if (name === 'wangp_cancel_job') {
+      if (busy === args.job_id) busy = null;
       return text({ status: 'cancelling' });
     }
     if (name === 'wangp_create_gallery_download') return text({ url: `/files/${args.media_id}` });
@@ -274,6 +278,14 @@ test('wan2gp: servers without --mcp-async fall back to a blocking call', async (
   } finally { await f.close(); }
 });
 
+test('wan2gp: timeout cancels the server-side job instead of leaving the session busy', async () => {
+  const f = await fake({ pollsBeforeDone: 100000, mediaType: 'video' });
+  try {
+    await assert.rejects(() => wan.generate(f.cfg({ timeoutMs: 150 }), 'video', { prompt: 'x' }), /timed out.*cancelled it on the server/);
+    assert.ok(f.calls.some((c) => c.name === 'wangp_session' && c.args.action === 'cancel_job' && c.args.arguments.job_id === 'job-1'));
+  } finally { await f.close(); }
+});
+
 test('wan2gp: video start_image is uploaded to the server gallery and referenced by media id', async () => {
   const f = await fake({ mediaType: 'video' });
   try {
@@ -399,6 +411,21 @@ test('wan2gp: server-reported absolute paths are never copied from the local dis
   } finally { await f.close(); }
 });
 
+test('wan2gp: a stuck session can be inspected and cancelled with recovery tools', async () => {
+  const f = await fake({ busyJobId: 'stuck-1', mediaType: 'video' });
+  try {
+    const cfg = f.cfg();
+    await assert.rejects(() => wan.generate(cfg, 'video', { prompt: 'x' }), /already has a generation in progress/);
+    const s = await platform.executeTool('wan2gp_job_status', JSON.stringify({ job_id: 'stuck-1' }), { cfg });
+    assert.equal(s.error, false);
+    assert.match(s.content, /stuck-1/);
+    const c = await platform.executeTool('wan2gp_cancel', JSON.stringify({ job_id: 'stuck-1' }), { cfg });
+    assert.equal(c.error, false);
+    const r = await wan.generate(cfg, 'video', { prompt: 'x', model_type: 'm' });
+    assert.ok(r.video);
+  } finally { await f.close(); }
+});
+
 /* ---------- tool wiring, permissions, config ---------- */
 
 test('wan2gp tools: registered with the right permission categories and reachable through executeTool', async () => {
@@ -407,6 +434,8 @@ test('wan2gp tools: registered with the right permission categories and reachabl
   assert.equal(names.video_generate, 'bash');
   assert.equal(names.audio_generate, 'bash');
   assert.equal(names.wan2gp_models, 'read');
+  assert.equal(names.wan2gp_job_status, 'read');
+  assert.equal(names.wan2gp_cancel, 'bash');
   const off = await platform.executeTool('image_generate', JSON.stringify({ prompt: 'x' }), { cfg: {} });
   assert.equal(off.error, true);
   assert.match(off.content, /not enabled/);

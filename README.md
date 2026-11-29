@@ -154,6 +154,8 @@ header, which is what you need behind a reverse proxy; it is masked in the brows
 | Tool | What it does |
 | --- | --- |
 | `wan2gp_models` | list/search the server's models (`kind`: image / video / audio, `query`) so the agent picks a valid `model_type` |
+| `wan2gp_job_status` | check a job id from a timeout error (status/errors) without starting a new generation |
+| `wan2gp_cancel` | cancel a stuck job id so the server session is free again |
 | `image_generate` | text-to-image (optional `reference_images`) → `generated/image/…` |
 | `video_generate` | text-to-video, or image-to-video with `start_image` / `end_image` / `reference_images` / `audio`; `seconds`, `fps` → `generated/video/…` |
 | `audio_generate` | speech / music / sound with a Wan2GP audio model (optional `audio` sample) → `generated/audio/…` |
@@ -168,7 +170,9 @@ generation occupies the GPU for seconds to many minutes); allow them with e.g.
 **How it works.** The studio connects over MCP Streamable HTTP, submits `wangp_generate` asynchronously and long-polls the job
 (servers that refuse `wait=false` without `--mcp-async` are handled with one blocking call), then downloads the finished files
 into the workspace from the transfer URL the server returns. Downloads and uploads always target the URL you configured: a host
-or redirect named in a reply is ignored. Input images/audio are uploaded to the server's gallery first. Cancelling the agent turn cancels the job on the server. The tool API generation (v2.1 / v2 / v1) is detected automatically.
+or redirect named in a reply is ignored. Input images/audio are uploaded to the server's gallery first. Cancelling the agent turn
+or hitting the wait timeout cancels the job on the server; if a job was left stuck by an older run, `wan2gp_job_status` and
+`wan2gp_cancel` take the job id printed in the error. The tool API generation (v2.1 / v2 / v1) is detected automatically.
 
 **Limits.**
 - HTTP only (`/mcp`); Wan2GP's stdio transport is not supported. Wan2GP's own OAuth mode (`--mcp-auth`) is not supported either: run it on a trusted network/VPN, or behind a proxy that accepts a static Bearer token.
