@@ -42,6 +42,7 @@ test('server boots, serves the UI and answers the HTTP API', async (t) => {
 
   const page = await fetch(base + '/');
   assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
   const html = await page.text();
   assert.ok(html.includes('<html'));
   assert.match(html, /id="terminalTopBtn"/);

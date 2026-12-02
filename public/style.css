@@ -422,3 +422,44 @@ select { min-width: 200px; }
 .job-last { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.jobs-running .tree-dl[data-build] { opacity: .3; pointer-events: none; }   /* build output is still being written */
 #prompt:disabled { opacity: .6; cursor: not-allowed; }
+
+/* ---------- Auto-Forge panel, live progress and the timeline editor ---------- */
+.autoforge { margin: 8px 12px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.autoforge-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.autoforge-title { font-weight: 600; }
+.autoforge-idea { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.autoforge-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.af-step { display: grid; grid-template-columns: 14px 34px 1fr; column-gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.af-step .af-detail { grid-column: 3; font-size: 12px; overflow-wrap: anywhere; }
+.af-step .af-bar { grid-column: 3; width: 100%; height: 6px; accent-color: var(--accent); }
+.af-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); }
+.af-step.running .af-dot { background: var(--accent); animation: af-pulse 1.2s ease-in-out infinite; }
+.af-step.done { color: var(--text); }
+.af-step.done .af-dot { background: var(--green); }
+.af-step.skipped .af-dot { background: var(--amber); }
+.af-step.error { color: var(--red); }
+.af-step.error .af-dot { background: var(--red); }
+@keyframes af-pulse { 50% { opacity: .35; } }
+
+.af-timeline { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.af-tl-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.af-tl-sum { color: var(--muted); font-size: 13px; }
+.af-tl-rev { margin-left: auto; color: var(--muted); font-size: 11px; }
+.af-tl-warn { font-size: 12px; color: var(--amber); margin-bottom: 6px; }
+.af-cuts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto; }
+.af-cut { display: flex; gap: 8px; padding: 6px; background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px; }
+.af-cut video { width: 120px; height: 68px; flex: none; background: #000; border-radius: 6px; object-fit: cover; }
+.af-cut-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.af-cut-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-cut-at { color: var(--muted); font-size: 11px; }
+.af-cut-fields { display: flex; gap: 8px; font-size: 12px; color: var(--muted); }
+.af-cut-fields label { display: flex; align-items: center; gap: 4px; }
+.af-cut-fields input { width: 64px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; }
+.af-cut-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+.af-tl-music { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+.af-tl-add { display: flex; gap: 6px; margin-bottom: 8px; }
+.af-tl-add input[list] { flex: 1; min-width: 0; }
+.af-tl-add input { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
+.af-tl-add #afAddDur { width: 56px; }
+.af-tl-actions { display: flex; gap: 8px; margin-bottom: 6px; }
+@media (max-width: 520px) { .af-cut { flex-direction: column; } .af-cut video { width: 100%; height: auto; aspect-ratio: 16 / 9; } }

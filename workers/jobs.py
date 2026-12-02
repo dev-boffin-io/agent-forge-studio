@@ -21,6 +21,7 @@ class JobRegistry:
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._jobs: dict[str, dict] = {}
+        self._cancel: dict[str, threading.Event] = {}
 
     def start(self, fn, name: str = "") -> dict:
         job_id = uuid.uuid4().hex
@@ -29,6 +30,8 @@ class JobRegistry:
             "jobId": job_id,
             "status": "queued",
             "progress": 0,
+            "stage": None,
+            "detail": None,
             "result": None,
             "error": None,
             "statusCode": None,
@@ -40,6 +43,7 @@ class JobRegistry:
         with self._changed:
             self._cleanup_locked(now)
             self._jobs[job_id] = job
+            self._cancel[job_id] = threading.Event()
         thread = threading.Thread(target=self._run, args=(job_id, fn), daemon=True,
                                   name=f"{self._name}-{job_id[:8]}")
         thread.start()
@@ -57,8 +61,18 @@ class JobRegistry:
                 job["startedAt"] = time.time()
                 job["progress"] = 0.05
                 self._changed.notify_all()
+        if self._cancel_requested(job_id):
+            self._finish(job_id, "failed", error="cancelled", status_code=499)
+            self._slots.release()
+            return
+
+        def update(value, stage=None, detail=None):
+            self.progress(job_id, value, stage, detail)
+
+        # workers poll this between steps and while an ffmpeg process runs
+        update.cancelled = lambda: self._cancel_requested(job_id)
         try:
-            result = fn(lambda value: self.progress(job_id, value))
+            result = fn(update)
         except Exception as e:
             self._finish(job_id, "failed", error=str(e), status_code=getattr(e, "status_code", 500))
         else:
@@ -66,12 +80,39 @@ class JobRegistry:
         finally:
             self._slots.release()
 
-    def progress(self, job_id: str, value) -> None:
+    def progress(self, job_id: str, value, stage: str | None = None, detail: str | None = None) -> None:
         with self._changed:
             job = self._jobs.get(job_id)
             if job and job["status"] in ("queued", "running"):
-                job["progress"] = max(0.0, min(1.0, float(value)))
+                if value is not None:
+                    job["progress"] = max(0.0, min(1.0, float(value)))
+                if stage is not None:
+                    job["stage"] = str(stage)
+                if detail is not None:
+                    job["detail"] = str(detail)[:300]
                 self._changed.notify_all()
+
+    def _cancel_requested(self, job_id: str) -> bool:
+        with self._lock:
+            ev = self._cancel.get(job_id)
+            return bool(ev and ev.is_set())
+
+    def cancel(self, job_id: str) -> dict | None:
+        """Ask a queued/running job to stop. A queued job fails as soon as it reaches the front of the queue; a running one stops at its
+        next checkpoint (core.render also kills the ffmpeg process it is waiting on). A finished job
+        is returned unchanged. The job ends as status "failed", statusCode 499, error "cancelled", so
+        existing pollers (which only know succeeded/failed) need no change."""
+        with self._changed:
+            job = self._jobs.get(str(job_id))
+            if not job:
+                return None
+            if job["status"] in ("queued", "running"):
+                ev = self._cancel.get(str(job_id))
+                if ev:
+                    ev.set()
+                job["detail"] = "cancelling…"
+                self._changed.notify_all()
+            return copy.deepcopy(job)
 
     def _finish(self, job_id: str, status: str, result=None, error=None, status_code=None) -> None:
         with self._changed:
@@ -110,6 +151,7 @@ class JobRegistry:
         for job_id, job in list(self._jobs.items()):
             if job["status"] in ("succeeded", "failed") and now - (job["finishedAt"] or now) > self._ttl:
                 self._jobs.pop(job_id, None)
+                self._cancel.pop(job_id, None)
 
     def snapshot(self) -> dict:
         with self._lock:

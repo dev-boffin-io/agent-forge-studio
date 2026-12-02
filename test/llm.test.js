@@ -41,6 +41,23 @@ test('resolve: provider/model refs and bare names', () => {
   assert.equal(c.provider.id, 'default');
 });
 
+test('sendChat: the Ollama provider endpoint and key reach chatStream', async () => {
+  const ollama = require('../lib/ollama');
+  const original = ollama.chatStream;
+  let seen = null;
+  ollama.chatStream = async (args) => { seen = args; return { content: 'ok', toolCalls: [] }; };
+  try {
+    const res = await llm.sendChat({ type: 'ollama', endpoint: 'http://127.0.0.1:11434', apiKey: 'local-key' }, {
+      model: 'm', messages: [], timeoutMs: 1000,
+    });
+    assert.equal(res.text, 'ok');
+    assert.equal(seen.endpoint, 'http://127.0.0.1:11434');
+    assert.equal(seen.apiKey, 'local-key');
+  } finally {
+    ollama.chatStream = original;
+  }
+});
+
 test('maskConfig: api keys are masked, never removed from the copy structure', () => {
   const masked = llm.maskConfig({
     apiKey: 'sk-supersecret1234',

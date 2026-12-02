@@ -9,6 +9,12 @@ Endpoints:
                         "music": "<optional mp3>", "musicVolume": 0.12, "duckMusic": true}
                        returns {"video", "duration", "aspect", "width", "height", "segments",
                                 "music", "musicDucked", "originalAudioMuted": true, "stub": false}
+    POST /plan      -> {"shots": [...], "audio": "<mp3>"} -> {"cuts": [{id,file,start,dur,loop,frames,srcDuration}],
+                        "total", "fps", "warnings", ...} — the automatic timeline WITHOUT encoding it
+    GET  /frame     -> ?path=<clip>&at=<seconds>&w=<px> -> a JPEG thumbnail from that point
+    POST /jobs      -> same body as /render; also accepts "cuts": [{file,start,dur}] to render an edited
+                       timeline instead of the automatic plan. GET /jobs/{id} reports
+                       {status, progress, stage, detail}; POST /jobs/{id}/cancel stops a job.
     POST /thumbnail -> draws a 1280x720 PNG from a title
 """
 
@@ -22,7 +28,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
 import core
@@ -47,8 +53,20 @@ class Shot(BaseModel):
     query: str | None = None
 
 
+class Cut(BaseModel):
+    file: str
+    start: float = 0.0
+    dur: float
+
+
+class PlanReq(BaseModel):
+    shots: list[Shot] | None = None
+    audio: str | None = None
+
+
 class RenderReq(BaseModel):
     shots: list[Shot] | None = None
+    cuts: list[Cut] | None = None    # an explicit (edited) timeline; replaces the automatic plan
     audio: str | None = None
     out: str | None = None
     aspect: str | None = None       # 16:9 (default) | 9:16 | 1:1 | 4:5, or landscape/portrait/shorts
@@ -100,7 +118,6 @@ def health() -> dict:
 
 
 def _render_job(req: RenderReq, update) -> dict:
-    update(0.1)
     try:
         result = core.render(
             [s.model_dump() for s in (req.shots or [])], req.audio, _render_out(req),
@@ -108,11 +125,29 @@ def _render_job(req: RenderReq, update) -> dict:
             music=req.music, music_volume=req.musicVolume if req.musicVolume is not None else 0.12,
             duck_music=req.duckMusic if req.duckMusic is not None else True,
             fade_seconds=req.fadeSeconds if req.fadeSeconds is not None else 2.0,
+            cuts=[c.model_dump() for c in req.cuts] if req.cuts else None,
+            on_progress=update, cancel=getattr(update, "cancelled", None),
         )
     except core.RenderError as e:
         raise jobs.JobError(str(e), e.status) from e
-    update(0.95)
     return result
+
+
+@app.post("/plan")
+def plan(req: PlanReq) -> dict:
+    try:
+        return core.plan([s.model_dump() for s in (req.shots or [])], req.audio)
+    except core.RenderError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+
+
+@app.get("/frame")
+def frame(path: str, at: float = 0.0, w: int = 320) -> Response:
+    try:
+        data = core.frame(path, at, w)
+    except core.RenderError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    return Response(content=data, media_type="image/jpeg", headers={"cache-control": "public, max-age=3600"})
 
 
 @app.post("/jobs", status_code=202)
@@ -123,6 +158,14 @@ def start_render(req: RenderReq) -> dict:
 @app.get("/jobs/{job_id}")
 def render_job_status(job_id: str) -> dict:
     job = _JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown render job")
+    return job
+
+
+@app.post("/jobs/{job_id}/cancel")
+def render_job_cancel(job_id: str) -> dict:
+    job = _JOBS.cancel(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="unknown render job")
     return job

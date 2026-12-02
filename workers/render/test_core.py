@@ -1,5 +1,5 @@
 """Run with:  python -m unittest test_core   (needs ffmpeg + ffprobe)"""
-import json, shutil, subprocess, tempfile, unittest
+import json, math, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 import core
@@ -204,6 +204,162 @@ class RenderTests(unittest.TestCase):
     def test_no_clips_is_an_error(self):
         with self.assertRaises(core.RenderError):
             core.render([{"file": "/nope.mp4"}], None, self.tmp / "x.mp4")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe unavailable or unusable")
+class TimelineTests(unittest.TestCase):
+    """plan() / explicit cuts / segment cache / progress / cancel."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.a = cls.tmp / "a.mp4"
+        cls.b = cls.tmp / "b.mp4"
+        cls.audio = cls.tmp / "voice.mp3"
+        ff("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=20", "-pix_fmt", "yuv420p", str(cls.a))
+        ff("-f", "lavfi", "-i", "smptebars=size=320x240:rate=25:duration=8", "-pix_fmt", "yuv420p", str(cls.b))
+        ff("-f", "lavfi", "-i", "sine=frequency=440:duration=10", "-c:a", "libmp3lame", str(cls.audio))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self._old_cache = core.os.environ.get("YT_RENDER_CACHE")
+        self.cache = self.tmp / f"cache-{id(self)}"
+        core.os.environ["YT_RENDER_CACHE"] = str(self.cache)
+
+    def tearDown(self):
+        if self._old_cache is None:
+            core.os.environ.pop("YT_RENDER_CACHE", None)
+        else:
+            core.os.environ["YT_RENDER_CACHE"] = self._old_cache
+
+    def _render(self, cuts, name, **kw):
+        return core.render([], str(self.audio), self.tmp / name, short_side=240, cuts=cuts, **kw)
+
+    def test_plan_returns_editable_cuts_without_encoding(self):
+        p = core.plan([{"file": str(self.a)}, {"file": str(self.b)}], str(self.audio))
+        self.assertAlmostEqual(sum(c["dur"] for c in p["cuts"]), p["total"], delta=0.01)
+        self.assertAlmostEqual(p["total"], 10.0, delta=0.1)       # mp3 encoders pad a little
+        self.assertEqual([c["id"] for c in p["cuts"]], list(range(len(p["cuts"]))))
+        self.assertTrue(all(c["srcDuration"] > 0 for c in p["cuts"]))
+        self.assertFalse(self.cache.exists() and any(self.cache.iterdir()))     # nothing was encoded
+
+    def test_frame_extracts_a_jpeg_thumbnail(self):
+        data = core.frame(str(self.a), 1.0, 160)
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+        self.assertGreater(len(data), 500)
+        with self.assertRaises(core.RenderError) as cm:
+            core.frame(str(self.tmp / "gone.mp4"), 0)
+        self.assertEqual(cm.exception.status, 404)
+
+    def test_plan_without_playable_shots_is_an_error(self):
+        with self.assertRaises(core.RenderError) as cm:
+            core.plan([{"file": "/nope.mp4"}], None)
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_explicit_cuts_are_rendered_and_fit_the_voiceover(self):
+        cuts = [{"file": str(self.a), "start": 2, "dur": 4}, {"file": str(self.b), "start": 0, "dur": 3}]
+        res = self._render(cuts, "explicit.mp4")             # 7 s of cuts vs a 10 s voiceover
+        self.assertEqual(res["segments"], 2)
+        self.assertAlmostEqual(core.probe(self.tmp / "explicit.mp4")["duration"], 10.0, delta=0.6)
+        self.assertTrue(any("shorter than the voiceover" in w for w in res["warnings"]))
+        target = math.ceil(core.probe_audio_duration(self.audio) * core.FPS - 1e-6)
+        self.assertEqual(sum(c["frames"] for c in res["cuts"]), target)       # never shorter than the audio
+        self.assertEqual(res["cuts"][0]["frames"], 4 * core.FPS)              # the first cut is untouched
+
+    def test_timeline_longer_than_the_voiceover_is_trimmed(self):
+        cuts = [{"file": str(self.a), "start": 0, "dur": 8}, {"file": str(self.a), "start": 8, "dur": 8},
+                {"file": str(self.b), "start": 0, "dur": 5}]
+        res = self._render(cuts, "trim.mp4")
+        self.assertEqual(res["segments"], 2)                  # the third cut starts after the audio ended
+        self.assertTrue(any("dropped" in w for w in res["warnings"]))
+        self.assertAlmostEqual(core.probe(self.tmp / "trim.mp4")["duration"], 10.0, delta=0.6)
+
+    def test_bad_cuts_are_left_out_and_all_bad_is_an_error(self):
+        cuts = [{"file": "/nope.mp4", "dur": 3}, {"file": str(self.a), "start": 999, "dur": 10}]
+        res = self._render(cuts, "bad.mp4")
+        self.assertTrue(any("restarted at 0" in w for w in res["warnings"]))
+        self.assertTrue(any("not found" in w for w in res["warnings"]))
+        with self.assertRaises(core.RenderError) as cm:
+            self._render([{"file": "/nope.mp4", "dur": 3}], "none.mp4")
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_editing_one_cut_reuses_the_other_segments_from_the_cache(self):
+        base = [{"file": str(self.a), "start": 0, "dur": 3}, {"file": str(self.a), "start": 3, "dur": 3},
+                {"file": str(self.b), "start": 0, "dur": 4}]
+        first = self._render(base, "c1.mp4")
+        self.assertEqual(first["cached"], 0)
+        again = self._render(base, "c2.mp4")
+        self.assertEqual(again["cached"], 3)                 # identical timeline: nothing re-encoded
+        edited = [dict(base[0]), dict(base[1], start=5), dict(base[2])]
+        third = self._render(edited, "c3.mp4")
+        self.assertEqual(third["cached"], 2)                 # only the edited cut was encoded again
+
+    def test_changing_one_duration_does_not_invalidate_earlier_cuts(self):
+        base = [{"file": str(self.a), "start": 0, "dur": 3}, {"file": str(self.b), "start": 0, "dur": 3},
+                {"file": str(self.a), "start": 6, "dur": 3}]
+        self._render(base, "d1.mp4")
+        longer = [dict(base[0]), dict(base[1], dur=3.5), dict(base[2])]
+        res = self._render(longer, "d2.mp4")
+        self.assertGreaterEqual(res["cached"], 1)            # the untouched first cut came from the cache
+
+    def test_cache_can_be_switched_off(self):
+        core.os.environ["YT_RENDER_CACHE"] = "off"
+        cuts = [{"file": str(self.a), "start": 0, "dur": 5}]
+        self.assertEqual(self._render(cuts, "off1.mp4")["cached"], 0)
+        self.assertEqual(self._render(cuts, "off2.mp4")["cached"], 0)
+
+    def test_progress_reports_stages_in_order_and_never_goes_backwards(self):
+        seen = []
+        self._render([{"file": str(self.a), "start": 0, "dur": 4}, {"file": str(self.b), "start": 0, "dur": 4}],
+                     "prog.mp4", on_progress=lambda v, st, d: seen.append((v, st, d)))
+        values = [v for v, _, _ in seen]
+        self.assertEqual(values, sorted(values))
+        stages = [st for _, st, _ in seen]
+        self.assertEqual(stages[0], "probing")
+        self.assertEqual(stages[-1], "done")
+        self.assertIn("encoding", stages)
+        self.assertTrue(any("segment 2/2" in d for _, _, d in seen))
+
+    def test_cancel_stops_a_render_and_leaves_no_output(self):
+        out = self.tmp / "cancelled.mp4"
+        calls = {"n": 0}
+
+        def cancel():
+            calls["n"] += 1
+            return calls["n"] > 3
+        with self.assertRaises(core.RenderError) as cm:
+            core.render([], str(self.audio), out, short_side=240, cancel=cancel,
+                        cuts=[{"file": str(self.a), "start": i, "dur": 2} for i in range(5)])
+        self.assertEqual(cm.exception.status, 499)
+        self.assertFalse(out.exists())
+        self.assertEqual([p.name for p in self.tmp.glob(".cancelled*")], [])
+
+    def test_run_kills_the_process_when_cancelled(self):
+        t0 = time.monotonic()
+        with self.assertRaises(core.RenderError) as cm:
+            core._run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30:duration=600",
+                       "-c:v", "libx264", "-preset", "veryslow", "-f", "null", "-"], "slow encode",
+                      cancel=lambda: time.monotonic() - t0 > 0.5)
+        self.assertEqual(cm.exception.status, 499)
+        self.assertLess(time.monotonic() - t0, 10)
+
+    def test_prune_drops_oldest_segments_but_keeps_the_current_ones(self):
+        cache = self.tmp / "prune"
+        cache.mkdir()
+        old, mid, new = (cache / f"{n}.mp4" for n in ("old", "mid", "new"))
+        for i, f in enumerate((old, mid, new)):
+            f.write_bytes(b"x" * 1000)
+            core.os.utime(f, (time.time() - 5000 + i, time.time() - 5000 + i))
+        core._prune_cache(cache, keep={old}, max_bytes=2000, min_age=60)
+        self.assertTrue(old.exists())            # in `keep`
+        self.assertFalse(mid.exists())           # oldest unprotected file went first
+        self.assertTrue(new.exists())            # budget reached
+
+
+import time
 
 
 if __name__ == "__main__":

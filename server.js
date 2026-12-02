@@ -28,6 +28,7 @@ const attach = require('./lib/attach');
 const runtime = require('./lib/runtime');
 const log = require('./lib/log');
 const { statusFor, explain } = require('./lib/errors');
+const timeline = require('./lib/timeline');
 const { serveFile, downloadBlockedReason } = require('./lib/serve-file');
 const { createWaker } = require('./lib/wake');
 const { createGuard, hostOnly, parseCookies: parseGuardCookies } = require('./lib/guard');
@@ -131,7 +132,7 @@ function readBody(req, limit = 8 * 1024 * 1024) {
 
 function serveStatic(req, res, pathname) {
   const rel = pathname === '/' ? '/index.html' : pathname;
-  const send = (ext, data) => { res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' }); res.end(data); };
+  const send = (ext, data) => { res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' }); res.end(data); };
   const notFound = () => { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); };
 
   if (runtime.isSea()) {                       // single executable: files are embedded in the binary
@@ -544,6 +545,42 @@ async function handleApi(req, res, url) {
     const level = await ws.listDir(dir === '.' ? '' : dir);
     return sendJson(res, 200, { files: level.entries, cwd: dir });
   }
+  /* --- Auto-Forge timeline review: the person and the chat agent edit the same cut list --- */
+  if (pathname === '/api/autoforge/timeline' && method === 'GET') return sendJson(res, 200, { timeline: timeline.get() });
+  if (pathname === '/api/autoforge/frame' && method === 'GET') {
+    const file = url.searchParams.get('file');
+    if (!file) return sendJson(res, 400, { error: 'file is required' });
+    let abs;
+    try { abs = ws.safeResolve(file); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+    const platform = require('./lib/platform-tools');
+    const target = new URL('/frame', platform.workerUrl(cfg.loadConfig(), 'render'));
+    target.searchParams.set('path', abs);
+    target.searchParams.set('at', String(Math.max(0, Number(url.searchParams.get('at')) || 0)));
+    target.searchParams.set('w', String(Math.max(80, Math.min(640, Math.trunc(Number(url.searchParams.get('w')) || 320)))));
+    try {
+      const r = await fetch(target, { signal: AbortSignal.timeout(15000) });
+      if (!r.ok) {
+        const detail = await r.text().catch(() => '');
+        return sendJson(res, r.status >= 400 && r.status < 500 ? r.status : 502, { error: detail || 'thumbnail worker failed' });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      res.writeHead(200, { 'content-type': r.headers.get('content-type') || 'image/jpeg', 'content-length': body.length, 'cache-control': 'private, max-age=3600' });
+      return res.end(body);
+    } catch (e) {
+      return sendJson(res, 502, { error: `render worker unavailable: ${e.message}` });
+    }
+  }
+  if ((pathname === '/api/autoforge/timeline' || pathname === '/api/autoforge/timeline/decide') && method === 'POST') {
+    const b = await readBody(req);
+    try {
+      if (pathname.endsWith('/decide')) return sendJson(res, 200, timeline.decide({ action: b.action, baseRevision: b.baseRevision }));
+      if (b.baseRevision === undefined || b.baseRevision === null) return sendJson(res, 400, { error: 'baseRevision is required' });
+      return sendJson(res, 200, { timeline: timeline.apply({ baseRevision: b.baseRevision, ops: b.ops }) });
+    } catch (e) {
+      if (e instanceof timeline.TimelineError) return sendJson(res, e.status, { error: e.message, code: e.code, timeline: e.timeline || timeline.get() });
+      throw e;
+    }
+  }
   if (pathname === '/api/workflow/autoforge' && method === 'POST') {
     const b = await readBody(req);
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -556,13 +593,14 @@ async function handleApi(req, res, url) {
       if (!idea) { emit('error', { message: 'an idea is required to start Auto-Forge' }); emit('done', { text: '' }); return res.end(); }
       const autoforge = require('./lib/autoforge');
       const c = { ...cfg.loadConfig(), signal: controller.signal };
+      if (b.model) c.model = String(b.model);
       const onQuestion = async (question, options) => new Promise((resolve) => {
         const id = 'q_' + crypto.randomUUID().slice(0, 8);
         pendingQuestions.set(id, { resolve, sessionId: 'autoforge' });
         emit('question', { id, question, options });
         setTimeout(() => { if (pendingQuestions.has(id)) { pendingQuestions.delete(id); resolve(''); } }, 600000);
       });
-      const result = await autoforge.runAutoForge({ idea, cfg: c, emit, signal: controller.signal, onQuestion });
+      const result = await autoforge.runAutoForge({ idea, cfg: c, emit, signal: controller.signal, onQuestion, review: b.review === true });
       if (!result.ok) emit('error', { message: `Error in Auto-Forge step "${result.failedStep}"`, failedStep: result.failedStep });
     } catch (e) {
       log.error('server', 'autoforge failed', e);

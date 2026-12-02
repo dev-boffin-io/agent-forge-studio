@@ -226,7 +226,23 @@ cd workers/captions && pip install -r requirements.txt && uvicorn main:app --hos
   `captions_start` + `captions_status` (or `render_start` + `render_status` for video) instead of the
   wait tools: renders and captions now run as background jobs polled by short HTTP requests, so no
   single request stays open for an hour.
-- Worker tests (need `ffmpeg`; `pip install httpx` for the API tests):
-  `cd workers/render && python -m unittest test_core test_api`,
+- **Live progress, timeline review and cancel** — the render worker reports `stage` / `detail` /
+  `progress` (probing → encoding `segment 12/48` → joining → audio → done) and the Auto-Forge panel
+  shows it as a bar. Start Auto-Forge and answer OK to *“Pause before the render so you can edit the
+  timeline”*: the cuts are planned first (`POST /plan`, ffprobe only), shown with a thumbnail poster per
+  cut (click to play the source clip), and you can trim, move, split, replace, remove or add clips and
+  change the music — or just tell the chat
+  agent (“make clip 2 shorter”): it has `timeline_get` / `timeline_edit` and edits the same timeline
+  live. Every edit carries the revision it was made on; a stale edit is rejected with the latest
+  timeline, and only the **Render** button starts the render (it refuses a revision you have not seen).
+  Encoded segments are cached (`YT_RENDER_CACHE`, default a temp dir, `off` to disable;
+  `YT_RENDER_CACHE_MB`, default 2048), so after an edit only the changed cuts are encoded again.
+  `POST /jobs/{id}/cancel` stops a render (ffmpeg is killed); closing the browser tab or pressing Stop
+  does it for you. Standalone tools: `render_plan`, `render_cancel`, and `render_video` accepts `cuts`.
+  Limits: the render itself is a batch ffmpeg job — edits made while it is encoding are not applied to
+  it (cancel and render again; unchanged cuts come from the cache). Previews play the source clips,
+  without transitions or effects.
+- Worker tests (need `ffmpeg`; `pip install httpx2` for the API tests):
+  `cd workers && python -m unittest test_jobs`, `cd workers/render && python -m unittest test_core test_api`,
   `cd workers/tts && python -m unittest test_langvoice test_api`,
   `cd workers/captions && python -m unittest test_api`. JS tests: `npm test`.

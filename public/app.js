@@ -1829,7 +1829,7 @@ function afShowPanel(idea) {
     const li = document.createElement('li');
     li.className = 'af-step';
     li.dataset.id = id;
-    li.innerHTML = `<span class="af-dot"></span><span class="af-num">${i + 1}/${AF_STEP_IDS.length}</span><span class="af-label"></span><span class="af-detail"></span>`;
+    li.innerHTML = `<span class="af-dot"></span><span class="af-num">${i + 1}/${AF_STEP_IDS.length}</span><span class="af-label"></span><span class="af-detail"></span><progress class="af-bar" max="1" value="0" hidden></progress>`;
     ol.appendChild(li);
   });
 }
@@ -1840,11 +1840,25 @@ function afSetStep(step, id, status, detail) {
   li.className = 'af-step ' + (status || '');
   const d = li.querySelector('.af-detail');
   if (detail != null) d.textContent = detail;
+  const bar = li.querySelector('.af-bar');
+  if (bar) bar.hidden = true;                      // done / skipped / error: the bar has served its purpose
 }
 
 function afHandle(ev) {
   if (ev.id === 'start') { afShowPanel(ev.idea); setStatus('auto-forge: starting…', 'busy'); return; }
   if (ev.id === 'done') { setStatus(ev.uploaded ? 'auto-forge: uploaded ✓' : 'auto-forge: finished', ev.uploaded ? 'ok' : ''); return; }
+  if (ev.status === 'progress') {
+    const li = $('autoforgeSteps').querySelector(`.af-step[data-id="${ev.id}"]`);
+    if (!li) return;
+    li.classList.add('running');
+    const pct = Math.round(Math.max(0, Math.min(1, Number(ev.progress) || 0)) * 100);
+    const text = [ev.stage, ev.detail].filter(Boolean).join(' · ');
+    li.querySelector('.af-detail').textContent = `${pct}%${text ? ' — ' + text : ''}`;
+    const bar = li.querySelector('.af-bar');
+    if (bar) { bar.hidden = false; bar.value = pct / 100; }
+    setStatus(`auto-forge: ${ev.label} ${pct}%`, 'busy');
+    return;
+  }
   if (ev.status === 'start') {
     const li = $('autoforgeSteps').querySelector(`.af-step[data-id="${ev.id}"]`);
     if (li) { li.querySelector('.af-label').textContent = `Step ${ev.step}/${ev.total}: ${ev.label}`; }
@@ -1862,6 +1876,7 @@ async function consumeAutoForge(res) {
   const handle = (event, data) => {
     switch (event) {
       case 'autoforge': afHandle(data); break;
+      case 'timeline': tlHandle(data); break;
       case 'token': {
         let el = document.getElementById('afStream');
         if (!el) { el = pfNote(''); el.id = 'afStream'; el.classList.add('af-stream'); }
@@ -1904,20 +1919,192 @@ async function consumeAutoForge(res) {
   return finished;
 }
 
-async function startAutoForge(idea) {
+/* ---------- Auto-Forge timeline editor ----------
+ * With "review" on, Auto-Forge plans the cuts and waits here. The person edits them in this panel and/or
+ * asks the chat agent (timeline_get / timeline_edit) — both change the same server-side timeline, which
+ * streams back as `timeline` events. Every edit names the revision it was made on; a stale edit is
+ * rejected with the latest timeline, so neither side overwrites the other. Only the Render button starts
+ * the render. */
+
+const tlState = { tl: null };
+const TL_VIDEO = /\.(mp4|mov|webm|mkv|m4v|avi)$/i;
+
+function tlFmt(sec) { const n = Number(sec) || 0; return n >= 60 ? `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, '0')}` : `${n.toFixed(1)}s`; }
+function tlBase(file) { return String(file || '').split('/').pop(); }
+function tlThumbUrl(cut) {
+  const at = Math.max(0, Number(cut.start) || 0);
+  return `/api/autoforge/frame?file=${encodeURIComponent(cut.file || '')}&at=${at.toFixed(3)}&w=320`;
+}
+
+async function tlRequest(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
+async function tlSend(ops) {
+  if (!tlState.tl) return;
+  try {
+    const { res, data } = await tlRequest('/api/autoforge/timeline', { baseRevision: tlState.tl.revision, ops });
+    if (data.timeline) { tlState.tl = data.timeline; tlRender(); }
+    if (!res.ok) pfNote(`⚠ timeline: ${data.error || 'HTTP ' + res.status}${res.status === 409 ? ' — showing the latest version' : ''}`);
+  } catch (e) { pfError('timeline: ' + e.message); }
+}
+
+async function tlDecide(action) {
+  if (!tlState.tl) return;
+  try {
+    const { res, data } = await tlRequest('/api/autoforge/timeline/decide', { action, baseRevision: tlState.tl.revision });
+    if (data.timeline) { tlState.tl = data.timeline; tlRender(); }
+    if (!res.ok) pfNote(`⚠ ${data.error || 'HTTP ' + res.status}`);
+  } catch (e) { pfError('timeline: ' + e.message); }
+}
+
+function tlPending() {
+  const box = $('autoforgeTimeline');
+  if (!box) return;
+  box.hidden = false;
+  box.innerHTML = '<div class="af-tl-head"><b>Timeline</b> <span class="af-tl-sum">planning cuts…</span></div><div class="hint-line">Cuts and thumbnails appear after the footage step.</div>';
+}
+
+function tlHandle(ev) {
+  const box = $('autoforgeTimeline');
+  if (!box) return;
+  if (ev.state === 'closed') {
+    tlState.tl = null;
+    box.hidden = true;
+    box.innerHTML = '';
+    state.afGate = false;
+    if (state.afRun && !state.streaming) { state.streaming = true; state.afHoldsStreaming = true; applyComposerLock(); }
+    return;
+  }
+  const tl = ev.timeline;
+  if (!tl) return;
+  if (tlState.tl && tl.revision <= tlState.tl.revision) return;      // we already show this (our own edit echoed back)
+  $('autoforgePanel').hidden = false;
+  const first = !tlState.tl;
+  tlState.tl = tl;
+  tlRender();
+  if (first) {
+    box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    setStatus('auto-forge: waiting for your timeline review', 'busy');
+    // free the composer so the person can talk to the agent while reviewing; the run itself keeps waiting
+    state.afGate = true;
+    if (state.afHoldsStreaming) { state.streaming = false; state.afHoldsStreaming = false; applyComposerLock(); }
+  }
+}
+
+function tlRender() {
+  const box = $('autoforgeTimeline');
+  const tl = tlState.tl;
+  if (!box || !tl) return;
+  box.hidden = false;
+  const delta = tl.delta;
+  const sum = tl.total
+    ? `${tlFmt(tl.duration)} of ${tlFmt(tl.total)} voiceover` + (delta < -0.05 ? ` — ${tlFmt(-delta)} short (the last clip is stretched)` : delta > 0.05 ? ` — ${tlFmt(delta)} over (the end is trimmed)` : ' ✓')
+    : tlFmt(tl.duration);
+  const cuts = tl.cuts.map((c, i) => {
+    const src = `/api/download?path=${encodeURIComponent(c.file)}#t=${c.start},${(c.start + c.dur).toFixed(3)}`;
+    return `<li class="af-cut" data-id="${escapeHtml(c.id)}">
+      <video muted playsinline controls preload="none" poster="${escapeHtml(tlThumbUrl(c))}" src="${escapeHtml(src)}"></video>
+      <div class="af-cut-body">
+        <div class="af-cut-name">${i + 1} · ${escapeHtml(tlBase(c.file))} <span class="af-cut-at">@${tlFmt(c.at)}</span></div>
+        <div class="af-cut-fields">
+          <label>start <input type="number" step="0.1" min="0" data-f="start" value="${c.start}"></label>
+          <label>length <input type="number" step="0.1" min="0.2" data-f="dur" value="${c.dur}"></label>
+        </div>
+        <div class="af-cut-btns">
+          <button type="button" class="btn small ghost" data-a="up" title="Move earlier"${i === 0 ? ' disabled' : ''}>▲</button>
+          <button type="button" class="btn small ghost" data-a="down" title="Move later"${i === tl.cuts.length - 1 ? ' disabled' : ''}>▼</button>
+          <button type="button" class="btn small ghost" data-a="split" title="Split in half">✂</button>
+          <button type="button" class="btn small ghost" data-a="replace" title="Use another clip">⇄</button>
+          <button type="button" class="btn small ghost" data-a="remove" title="Remove"${tl.cuts.length === 1 ? ' disabled' : ''}>✕</button>
+        </div>
+      </div></li>`;
+  }).join('');
+  const music = tl.music
+    ? `<label>🎵 ${escapeHtml(tlBase(tl.music.file))} <input type="range" min="0" max="1" step="0.01" value="${tl.music.volume}" data-m="volume" title="Music volume"></label>
+       <label><input type="checkbox" data-m="duck"${tl.music.duck ? ' checked' : ''}> duck under voice</label>
+       <button type="button" class="btn small ghost" data-m="off">No music</button>`
+    : `<span class="hint-line">No background music.</span>`;
+  const lib = (tl.library || []).filter((f) => TL_VIDEO.test(f)).map((f) => `<option value="${escapeHtml(f)}"></option>`).join('');
+  box.innerHTML = `
+    <div class="af-tl-head"><b>Timeline</b> <span class="af-tl-sum">${escapeHtml(sum)}</span> <span class="af-tl-rev">rev ${tl.revision}</span></div>
+    ${(tl.warnings || []).length ? `<div class="af-tl-warn">${tl.warnings.map(escapeHtml).join(' · ')}</div>` : ''}
+    <ol class="af-cuts">${cuts}</ol>
+    <div class="af-tl-music">${music}</div>
+    <div class="af-tl-add">
+      <input id="afAddFile" list="afLibrary" placeholder="workspace path of a clip to add" autocomplete="off">
+      <input id="afAddDur" type="number" step="0.5" min="0.2" value="4" title="length in seconds">
+      <button type="button" class="btn small" data-a="add">＋ Add clip</button>
+      <datalist id="afLibrary">${lib}</datalist>
+    </div>
+    <div class="af-tl-actions">
+      <button type="button" class="btn primary" data-a="render">▶ Render this timeline</button>
+      <button type="button" class="btn ghost" data-a="cancel">Cancel</button>
+    </div>
+    <div class="hint-line">You can also tell the agent in the chat — e.g. “make clip 2 shorter, swap clip 3” — and it edits this same timeline live.</div>`;
+}
+
+function tlInit() {
+  const box = $('autoforgeTimeline');
+  if (!box || box.dataset.bound) return;
+  box.dataset.bound = '1';
+  box.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn || !tlState.tl) return;
+    const li = btn.closest('.af-cut');
+    const id = li && li.dataset.id;
+    const cut = id && tlState.tl.cuts.find((c) => c.id === id);
+    const a = btn.dataset.a;
+    if (btn.dataset.m === 'off') return tlSend([{ op: 'settings', music: null }]);
+    if (a === 'render') return tlDecide('render');
+    if (a === 'cancel') return tlDecide('cancel');
+    if (a === 'add') {
+      const file = ($('afAddFile').value || '').trim();
+      if (!file) { $('afAddFile').focus(); return; }
+      return tlSend([{ op: 'insert', file, dur: Number($('afAddDur').value) || 4 }]);
+    }
+    if (!cut) return;
+    const pos = tlState.tl.cuts.indexOf(cut);
+    if (a === 'up') return tlSend([{ op: 'move', id, to: pos - 1 }]);
+    if (a === 'down') return tlSend([{ op: 'move', id, to: pos + 1 }]);
+    if (a === 'remove') return tlSend([{ op: 'remove', id }]);
+    if (a === 'split') return tlSend([{ op: 'split', id, at: Math.round(cut.dur / 2 * 10) / 10 }]);
+    if (a === 'replace') {
+      const file = window.prompt('Workspace path of the clip to use instead:', (tlState.tl.library || []).find((f) => f !== cut.file) || '');
+      if (file && file.trim()) tlSend([{ op: 'replace', id, file: file.trim() }]);
+    }
+  });
+  box.addEventListener('change', (e) => {
+    const el = e.target;
+    if (!tlState.tl) return;
+    if (el.dataset.f) {
+      const id = el.closest('.af-cut').dataset.id;
+      return tlSend([{ op: 'trim', id, [el.dataset.f]: Number(el.value) }]);
+    }
+    if (el.dataset.m === 'volume') return tlSend([{ op: 'settings', musicVolume: Number(el.value) }]);
+    if (el.dataset.m === 'duck') return tlSend([{ op: 'settings', duckMusic: el.checked }]);
+  });
+}
+
+async function startAutoForge(idea, { review = false } = {}) {
   if (state.streaming) { pfNote('⚠ a run is already in progress'); return; }
   state.streaming = true;
-  state.abortController = new AbortController();
-  const send = $('send');
-  const prevSend = send.textContent;
-  send.textContent = 'Stop';
+  state.afRun = true;
+  state.afHoldsStreaming = true;
+  const ac = new AbortController();
+  state.abortController = ac;
+  tlInit();
+  if (review) tlPending();
+  $('send').textContent = 'Stop';
   let finished = false;
   try {
     const res = await fetch('/api/workflow/autoforge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: state.abortController.signal,
-      body: JSON.stringify({ idea }),
+      signal: ac.signal,
+      body: JSON.stringify({ idea, review, model: state.model }),
     });
     if (!res.ok || !res.body) {
       let msg = `HTTP ${res.status}`;
@@ -1930,9 +2117,15 @@ async function startAutoForge(idea) {
     else { pfError(err.message); setStatus('auto-forge: error', 'err'); }
     finished = true;
   } finally {
-    state.streaming = false;
-    state.abortController = null;
-    send.textContent = prevSend;
+    // the chat may have started its own stream while the timeline was open: only release what we hold
+    if (state.afHoldsStreaming) state.streaming = false;
+    state.afHoldsStreaming = false;
+    state.afRun = false;
+    state.afGate = false;
+    if (state.abortController === ac) state.abortController = null;
+    tlState.tl = null;
+    if ($('autoforgeTimeline')) { $('autoforgeTimeline').hidden = true; $('autoforgeTimeline').innerHTML = ''; }
+    applyComposerLock();
   }
   if (finished) loadTree().catch(() => {});
 }
@@ -1942,8 +2135,9 @@ function promptAutoForge() {
   if (!panel.hidden) { panel.hidden = true; return; }
   const idea = window.prompt('What should Auto-Forge make today?\n\nGive it a topic or a working idea, e.g. "5 fixes for a channel stuck under 500 views".');
   if (!idea || !idea.trim()) return;
-  addMessage('user', '🚀 Auto-Forge: ' + idea.trim());
-  startAutoForge(idea.trim());
+  const review = window.confirm('Pause before the render so you can edit the timeline (together with the agent)?\n\nOK = review the cuts first\nCancel = fully automatic');
+  addMessage('user', '🚀 Auto-Forge: ' + idea.trim() + (review ? ' (review before render)' : ''));
+  startAutoForge(idea.trim(), { review });
 }
 
 /* ---------- platform credentials ---------- */

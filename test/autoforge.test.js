@@ -76,6 +76,26 @@ test('autoforge: happy path runs all 7 steps in order and uploads when confirmed
   assert.deepEqual(skipped.sort(), ['footage', 'render', 'thumbnail', 'voice'].sort());
 });
 
+test('autoforge: sends the provider-qualified model selected in the UI', async () => {
+  const dir = tmpDir();
+  let seen = null;
+  const { deps } = baseDeps(dir, {
+    resolve: (cfg, ref) => ({
+      provider: { id: 'Gateway', type: 'openai', endpoint: 'http://127.0.0.1:43101/v1', apiKey: 'k' },
+      model: String(ref).slice('Gateway/'.length),
+    }),
+    sendChat: async (provider, opts) => { seen = { provider, model: opts.model }; return { text: '# My Hook\n\nThe body of the script.\n' }; },
+  });
+  const { events, emit } = collect();
+
+  const res = await runAutoForge({ idea: 'x', cfg: { model: 'Gateway/gpt-test' }, emit, onQuestion: async () => UPLOAD_NO, deps });
+
+  assert.equal(res.ok, true);
+  assert.equal(seen.provider.id, 'Gateway');
+  assert.equal(seen.model, 'gpt-test');
+  assert.ok(stepsCompleted(events).includes('script'));
+});
+
 test('autoforge: declining the gate stops before upload', async () => {
   const dir = tmpDir();
   const { deps } = baseDeps(dir);
