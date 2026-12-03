@@ -29,6 +29,7 @@ const runtime = require('./lib/runtime');
 const log = require('./lib/log');
 const { statusFor, explain } = require('./lib/errors');
 const timeline = require('./lib/timeline');
+const project = require('./lib/project');
 const { serveFile, downloadBlockedReason } = require('./lib/serve-file');
 const { createWaker } = require('./lib/wake');
 const { createGuard, hostOnly, parseCookies: parseGuardCookies } = require('./lib/guard');
@@ -544,6 +545,61 @@ async function handleApi(req, res, url) {
     const dir = url.searchParams.get('path') || '.';
     const level = await ws.listDir(dir === '.' ? '' : dir);
     return sendJson(res, 200, { files: level.entries, cwd: dir });
+  }
+  /* --- Editor projects: persistent multi-layer documents shared by the UI and the chat agent --- */
+  if (pathname === '/api/projects' && method === 'GET') return sendJson(res, 200, { projects: project.listProjects() });
+  if (pathname === '/api/projects' && method === 'POST') {
+    const b = await readBody(req);
+    try {
+      const created = project.create({ id: b.id, name: b.name, settings: b.settings, tracks: b.tracks, clips: b.clips, author: b.author });
+      return sendJson(res, 201, { project: created });
+    } catch (e) {
+      if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code });
+      throw e;
+    }
+  }
+  if (seg[1] === 'projects' && seg.length >= 3) {
+    const id = seg[2];
+    if (seg.length === 4 && seg[3] === 'events' && method === 'GET') {
+      let initial;
+      try { initial = project.openProject(id); } catch (e) {
+        if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code });
+        throw e;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      sse(res, { type: 'ready', project: initial });
+      const unsub = project.onChange(id, (event) => sse(res, event));
+      const keep = setInterval(() => { try { if (!res.writableEnded) res.write(': ping\n\n'); } catch { /* closed */ } }, 25000);
+      if (keep.unref) keep.unref();
+      res.on('close', () => { clearInterval(keep); unsub(); });
+      return;
+    }
+    try {
+      if (seg.length === 3 && method === 'GET') return sendJson(res, 200, { project: project.openProject(id) });
+      if (seg.length === 4 && seg[3] === 'history' && method === 'GET') {
+        return sendJson(res, 200, { history: project.history(id, { limit: Number(url.searchParams.get('limit')) || 200 }) });
+      }
+      if (seg.length === 4 && seg[3] === 'ops' && method === 'POST') {
+        const b = await readBody(req);
+        if (b.baseRevision === undefined || b.baseRevision === null) return sendJson(res, 400, { error: 'baseRevision is required' });
+        return sendJson(res, 200, { project: project.apply(id, { baseRevision: b.baseRevision, ops: b.ops, author: b.author }) });
+      }
+      if (seg.length === 4 && seg[3] === 'undo' && method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 200, { project: project.undo(id, { author: b.author }) });
+      }
+      if (seg.length === 4 && seg[3] === 'redo' && method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 200, { project: project.redo(id, { author: b.author }) });
+      }
+      if (seg.length === 4 && seg[3] === 'revert' && method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 200, { project: project.revert(id, { revision: b.revision, author: b.author }) });
+      }
+    } catch (e) {
+      if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code, ...(e.project ? { project: e.project } : {}) });
+      throw e;
+    }
   }
   /* --- Auto-Forge timeline review: the person and the chat agent edit the same cut list --- */
   if (pathname === '/api/autoforge/timeline' && method === 'GET') return sendJson(res, 200, { timeline: timeline.get() });
