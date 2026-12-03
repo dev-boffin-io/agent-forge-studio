@@ -269,6 +269,10 @@ test('project API: render jobs start, report progress and list exports', async (
   const list = await json(base + '/api/projects/render-demo/renders');
   assert.equal(list.body.renders.length, 1);
   assert.equal(list.body.renders[0].name, started.body.name);
+  const missingList = await json(base + '/api/projects/no-such-project/renders');
+  assert.equal(missingList.status, 404);
+  const missingFile = await json(base + '/api/projects/no-such-project/renders/missing.mp4');
+  assert.equal(missingFile.status, 404);
   const served = await fetch(base + '/api/projects/render-demo/renders/' + encodeURIComponent(started.body.name));
   assert.equal(served.status, 200);
   assert.equal(served.headers.get('content-type'), 'video/mp4');

@@ -1,6 +1,7 @@
 """Run with:  python -m unittest test_core   (needs ffmpeg + ffprobe)"""
 import json, math, shutil, subprocess, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 import core
 
@@ -106,6 +107,26 @@ class PureTests(unittest.TestCase):
         self.assertEqual([c["type"] for c in layout["clips"]], ["video", "text", "voice"])
         with self.assertRaises(core.RenderError):
             core.project_layout({"settings": {}, "tracks": [], "clips": []})
+
+    def test_hidden_audio_track_is_not_mixed(self):
+        project = {
+            "settings": {"fps": 24, "aspect": "16:9", "resolution": 360, "sampleRate": 44100},
+            "tracks": [
+                {"id": "t", "type": "text", "volume": 1},
+                {"id": "a", "type": "voice", "volume": 1, "hidden": True},
+            ],
+            "clips": [
+                {"id": "c1", "trackId": "t", "type": "text", "start": 0, "in": 0, "out": 1, "speed": 1, "text": "hello"},
+                {"id": "c2", "trackId": "a", "type": "voice", "start": 0, "in": 0, "out": 1, "speed": 1, "file": __file__},
+            ],
+        }
+        layout = core.project_layout(project)
+        with mock.patch.object(core, "_run") as run:
+            warnings = core._render_project_audio(layout, Path("unused.wav"))
+        cmd = run.call_args.args[0]
+        self.assertEqual(warnings, [])
+        self.assertNotIn(__file__, cmd)
+        self.assertTrue(any(str(part).startswith("anullsrc") for part in cmd))
 
     def test_weighted_cuts_follow_segment_length(self):
         clips = [{"file": f, "duration": 600, "want": 60} for f in "abc"]

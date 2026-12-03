@@ -635,13 +635,15 @@ async function handleApi(req, res, url) {
         return sendJson(res, 200, { project: view });
       }
       if (seg.length === 4 && seg[3] === 'renders' && method === 'GET') {
+        project.get(id);
         const f = project.projectFiles(id);
         fs.mkdirSync(f.renders, { recursive: true });
         const files = [];
         for (const entry of fs.readdirSync(f.renders, { withFileTypes: true })) {
           if (!entry.isFile() || !/\.mp4$/i.test(entry.name)) continue;
           const full = path.join(f.renders, entry.name);
-          const st = fs.statSync(full);
+          let st;
+          try { st = fs.statSync(full); } catch { continue; }
           const rel = ws.rel(full);
           files.push({
             name: entry.name, file: rel, size: st.size, mtime: st.mtimeMs,
@@ -655,8 +657,10 @@ async function handleApi(req, res, url) {
       if (seg.length === 5 && seg[3] === 'renders' && (method === 'GET' || method === 'HEAD')) {
         const name = String(seg[4] || '');
         if (path.basename(name) !== name || !/\.mp4$/i.test(name)) return sendJson(res, 400, { error: 'invalid render name' });
+        project.get(id);
         const full = path.join(project.projectFiles(id).renders, name);
-        const st = fs.existsSync(full) ? fs.statSync(full) : null;
+        let st = null;
+        try { st = fs.statSync(full); } catch { /* missing */ }
         if (!st || !st.isFile()) return sendJson(res, 404, { error: 'render not found' });
         return serveFile(req, res, full, st, { filename: name, contentType: 'video/mp4', inline: true });
       }

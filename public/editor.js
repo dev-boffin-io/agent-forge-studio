@@ -71,6 +71,13 @@
     for (const c of S.project.clips) end = Math.max(end, Number(c.start) + clipDur(c));
     return round(end);
   };
+  const projectAspect = () => {
+    const aliases = { landscape: '16:9', horizontal: '16:9', youtube: '16:9', wide: '16:9', portrait: '9:16', vertical: '9:16', shorts: '9:16', reels: '9:16', tiktok: '9:16', square: '1:1' };
+    let raw = String((S.project && S.project.settings && S.project.settings.aspect) || '').trim().toLowerCase();
+    raw = aliases[raw] || raw.replace(/x|\//g, ':');
+    const [aw, ah] = (raw === '9:16' ? [9, 16] : raw === '1:1' ? [1, 1] : raw === '4:5' ? [4, 5] : [16, 9]);
+    return aw / ah;
+  };
   const activeAt = (time, types = null) => {
     if (!S.project) return [];
     return S.project.clips.filter((c) => {
@@ -1137,8 +1144,7 @@
     const sw = stage.clientWidth || 1;
     const sh = stage.clientHeight || 1;
     const pw = (S.project && Number(S.project.settings.width)) || 1920;
-    const ph = (S.project && Number(S.project.settings.height)) || 1080;
-    const ar = pw / Math.max(1, ph);
+    const ar = projectAspect();
     let w = sw, h = sw / ar;
     if (h > sh) { h = sh; w = sh * ar; }
     return { x: (sw - w) / 2, y: (sh - h) / 2, w, h, scale: w / pw, sw, sh };

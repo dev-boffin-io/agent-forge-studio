@@ -1010,7 +1010,7 @@ def _render_project_audio(layout: dict, out: Path, cancel=None) -> list[str]:
     filters, labels, warnings = [], [], []
     idx = 0
     for clip in layout["clips"]:
-        if clip["type"] not in _AUDIO or clip["muted"] or not clip.get("file"):
+        if clip["type"] not in _AUDIO or clip["muted"] or clip.get("hidden") or not clip.get("file"):
             continue
         if not Path(str(clip["file"])).is_file():
             continue
