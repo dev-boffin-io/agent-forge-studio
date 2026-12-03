@@ -317,3 +317,53 @@ test('edit_file rejects a whole file squashed into one line with literal \\n esc
   }
 });
 
+
+test('toolDefsFor: project tools are only visible with an editor project', () => {
+  const cfg = ctx.cfg.loadConfig();
+  const without = names(tools.toolDefsFor(agents.getAgent('build'), cfg, { isChild: false }));
+  for (const t of ['project_get', 'project_edit', 'project_suggest', 'project_search_assets']) assert.ok(!without.includes(t), `no project should hide ${t}`);
+  assert.ok(without.includes('timeline_get'));
+
+  const withProject = names(tools.toolDefsFor(agents.getAgent('build'), cfg, { isChild: false, projectId: 'demo' }));
+  for (const t of ['project_get', 'project_edit', 'project_suggest', 'project_search_assets']) assert.ok(withProject.includes(t), `project chat should see ${t}`);
+  for (const t of ['timeline_get', 'timeline_edit', 'render_video', 'render_start', 'render_plan']) assert.ok(!withProject.includes(t), `project chat should hide ${t}`);
+});
+
+test('project tools: get, search, direct edit and stale-revision conflicts', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const project = require('../lib/project');
+  const dir = ctx.dir;
+  fs.mkdirSync(path.join(dir, 'clips'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'clips', 'tool.mp4'), 'video');
+  fs.rmSync(path.join(dir, 'projects', 'tools-demo'), { recursive: true, force: true });
+  project.create({ id: 'tools-demo', name: 'Tools demo' });
+  const ctxFor = (projectId = 'tools-demo') => ({ session: { id: 's', projectId }, config: ctx.cfg.loadConfig() });
+
+  const got = await tools.PLATFORM_TOOLS.project_get.exec({}, ctxFor());
+  assert.equal(got.project.id, 'tools-demo');
+  const search = await tools.PLATFORM_TOOLS.project_search_assets.exec({ query: 'tool.mp4', kind: 'video' }, ctxFor());
+  assert.ok(search.assets.some((a) => a.file === 'clips/tool.mp4'));
+
+  const edited = await tools.PLATFORM_TOOLS.project_edit.exec({ baseRevision: 1, ops: [{ op: 'add_clip', trackId: 'video', file: 'clips/tool.mp4', in: 0, out: 3 }] }, ctxFor());
+  assert.equal(edited.ok, true);
+  assert.equal(edited.mode, 'direct');
+  assert.equal(edited.project.clips.length, 1);
+
+  const conflict = await tools.PLATFORM_TOOLS.project_edit.exec({ baseRevision: 1, ops: [{ op: 'trim_clip', id: 'c1', out: 1 }] }, ctxFor());
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.conflict, true);
+  assert.equal(conflict.project.revision, 2);
+
+  const suggested = await tools.PLATFORM_TOOLS.project_suggest.exec({ baseRevision: 2, ops: [{ op: 'trim_clip', id: 'c1', out: 2 }] }, ctxFor());
+  assert.equal(suggested.mode, 'suggest');
+  assert.equal(suggested.project.clips[0].out, 3);
+  assert.equal(suggested.project.suggestions.length, 1);
+
+  project.apply('tools-demo', { baseRevision: 3, ops: [{ op: 'settings', patch: { mode: 'suggest' } }] });
+  const modeEdit = await tools.PLATFORM_TOOLS.project_edit.exec({ baseRevision: 4, ops: [{ op: 'trim_clip', id: 'c1', out: 2 }] }, ctxFor());
+  assert.equal(modeEdit.mode, 'suggest');
+  assert.equal(modeEdit.project.clips[0].out, 3);
+
+  await assert.rejects(() => tools.PLATFORM_TOOLS.project_get.exec({}, ctxFor(null)), /not attached to an editor project/);
+});

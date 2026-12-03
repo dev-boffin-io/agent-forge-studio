@@ -196,3 +196,50 @@ test('project: corrupt and missing projects are clear errors', () => {
   fs.writeFileSync(path.join(dir, 'projects', 'broken', 'project.json'), '{nope');
   assert.throws(() => project.get('broken'), (e) => e.code === 'corrupt');
 });
+
+test('project: suggestions preview changes, and accept/reject are revisioned', () => {
+  make();
+  const suggestion = project.suggest('demo', {
+    baseRevision: 1,
+    ops: [addClip(), { op: 'add_clip', trackId: 'video', file: 'clips/b.mp4', start: 6, in: 1, out: 5 }],
+  });
+  assert.equal(suggestion.revision, 2);
+  assert.equal(suggestion.clips.length, 0);
+  assert.equal(suggestion.suggestions.length, 1);
+  assert.equal(suggestion.suggestions[0].id, 's1');
+  assert.equal(suggestion.suggestions[0].author, 'agent');
+  assert.equal(suggestion.suggestions[0].preview.clips.length, 2);
+  assert.equal(suggestion.suggestions[0].preview.clips[0].duration, 4);
+  assert.deepEqual(suggestion.suggestions[0].preview.removed, []);
+
+  assert.throws(() => project.suggest('demo', { baseRevision: 1, ops: [addClip()] }), (e) => e.status === 409 && e.project.revision === 2);
+
+  const accepted = project.acceptSuggestion('demo', 's1');
+  assert.equal(accepted.revision, 3);
+  assert.equal(accepted.clips.length, 2);
+  assert.equal(accepted.suggestions.length, 0);
+  const hist = project.history('demo');
+  assert.equal(hist.at(-1).op.op, 'accept_suggestion');
+  assert.equal(hist.at(-1).author, 'user');
+
+  const next = project.suggest('demo', { baseRevision: 3, ops: [{ op: 'trim_clip', id: 'c1', out: 2 }] });
+  assert.equal(next.suggestions[0].id, 's2');
+  assert.equal(next.suggestions[0].preview.clips.length, 1);
+  const rejected = project.rejectSuggestion('demo', 's2');
+  assert.equal(rejected.revision, 5);
+  assert.equal(rejected.suggestions.length, 0);
+  assert.equal(rejected.clips.find((c) => c.id === 'c1').out, 4);
+
+  const undone = project.undo('demo');
+  assert.equal(undone.revision, 6);
+  assert.equal(undone.suggestions.length, 1);
+  assert.equal(undone.suggestions[0].id, 's2');
+});
+
+test('project: an invalid suggestion leaves the project untouched', () => {
+  make();
+  assert.throws(() => project.suggest('demo', { baseRevision: 1, ops: [{ op: 'add_clip', trackId: 'video', file: 'clips/missing.mp4', in: 0, out: 2 }] }), (e) => e.code === 'asset_missing');
+  const p = project.openProject('demo');
+  assert.equal(p.revision, 1);
+  assert.equal(p.suggestions.length, 0);
+});

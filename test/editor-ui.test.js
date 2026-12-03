@@ -26,3 +26,13 @@ test('editor UI: editor.js only looks up ids that exist in the page', () => {
   assert.deepEqual(missing, []);
   assert.match(html, /<script src="\/editor\.js"><\/script>/);
 });
+
+test('editor UI: editor chat and ghost suggestions are wired', () => {
+  assert.match(html, /id="edChatForm"/);
+  assert.match(html, /id="edChatInput"[^>]*placeholder="Ask the editor agent/);
+  assert.doesNotMatch(html, /id="edChatInput"[^>]*disabled/);
+  assert.match(editor, /\/api\/sessions\?projectId=/);
+  assert.match(editor, /\/suggestions\/.*\/'\s*\+\s*\(accepting/);
+  assert.match(editor, /data-suggest-accept/);
+  assert.match(editor, /\/api\/permission/);
+});

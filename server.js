@@ -341,11 +341,23 @@ async function handleApi(req, res, url) {
   /* --- sessions --- */
   if (seg[1] === 'sessions') {
     if (seg.length === 2) {
-      if (method === 'GET') return sendJson(res, 200, { sessions: (await sessions.list()).map((r) => ({ ...r, running: running.has(r.id) })) });
+      if (method === 'GET') {
+        const projectId = url.searchParams.get('projectId');
+        let list = await sessions.list();
+        if (projectId) list = list.filter((r) => r.projectId === projectId);
+        return sendJson(res, 200, { sessions: list.map((r) => ({ ...r, running: running.has(r.id) })) });
+      }
       if (method === 'POST') {
         const b = await readBody(req);
         const c = cfg.loadConfig();
-        return sendJson(res, 201, await sessions.create({ agent: b.agent || c.agent || 'build', model: b.model || c.model, title: b.title || '' }));
+        const projectId = b.projectId ? String(b.projectId) : null;
+        if (projectId) {
+          try { project.get(projectId); } catch (e) {
+            if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code });
+            throw e;
+          }
+        }
+        return sendJson(res, 201, await sessions.create({ agent: b.agent || c.agent || 'build', model: b.model || c.model, title: b.title || '', projectId }));
       }
     }
     const id = seg[2];
@@ -588,6 +600,17 @@ async function handleApi(req, res, url) {
     }
     try {
       if (seg.length === 3 && method === 'GET') return sendJson(res, 200, { project: project.openProject(id) });
+      if (seg.length === 4 && seg[3] === 'suggest' && method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 201, { project: project.suggest(id, { baseRevision: b.baseRevision, ops: b.ops, author: b.author || 'user' }) });
+      }
+      if (seg.length === 6 && seg[3] === 'suggestions' && (seg[5] === 'accept' || seg[5] === 'reject') && method === 'POST') {
+        const b = await readBody(req);
+        const view = seg[5] === 'accept'
+          ? project.acceptSuggestion(id, seg[4], { author: b.author || 'user' })
+          : project.rejectSuggestion(id, seg[4], { author: b.author || 'user' });
+        return sendJson(res, 200, { project: view });
+      }
       if (seg.length === 4 && seg[3] === 'history' && method === 'GET') {
         return sendJson(res, 200, { history: project.history(id, { limit: Number(url.searchParams.get('limit')) || 200 }) });
       }
@@ -784,7 +807,21 @@ async function handleChat(req, res) {
     if (running.has(body.sessionId)) return sendJson(res, 409, { error: 'could not stop the running session', running: true });
   }
 
-  const session = body.sessionId ? await sessions.get(body.sessionId) : await sessions.create({ agent: body.agent || config.agent, model: body.model || config.model });
+  const requestedProject = body.projectId ? String(body.projectId) : null;
+  if (requestedProject) {
+    try { project.get(requestedProject); } catch (e) {
+      if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code });
+      throw e;
+    }
+  }
+  const session = body.sessionId
+    ? await sessions.get(body.sessionId)
+    : await sessions.create({ agent: body.agent || config.agent, model: body.model || config.model, projectId: requestedProject });
+  if (requestedProject) {
+    if (session.projectId && session.projectId !== requestedProject) return sendJson(res, 409, { error: 'this chat belongs to a different editor project' });
+    if (!session.projectId) session.projectId = requestedProject;
+    await sessions.save(session);
+  }
   if (body.agent && agents.getAgent(body.agent)) session.agent = body.agent;
   if (body.model) session.model = body.model;
   const model = session.model || config.model;

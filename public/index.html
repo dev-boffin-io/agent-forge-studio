@@ -231,10 +231,10 @@
         <div id="edHistory" class="ed-tabpanel" hidden></div>
         <div id="edChat" class="ed-tabpanel" hidden>
           <div id="edChatLog" class="ed-chatlog"></div>
-          <div class="ed-chat-hint">The project-aware editor chat is connected with the editor tools in the next build phase. Until then, use the Agent tab for general work; edits made there on the project appear here live.</div>
+          <div id="edChatHint" class="ed-chat-hint">Open a project to chat with the editor agent. It can read and edit this project's timeline; it cannot start renders.</div>
           <form id="edChatForm" class="ed-chat-form">
-            <input id="edChatInput" type="text" placeholder="Editor chat (coming next)" disabled />
-            <button class="btn small primary" type="submit" disabled>Send</button>
+            <input id="edChatInput" type="text" placeholder="Ask the editor agent…" autocomplete="off" />
+            <button id="edChatSend" class="btn small primary" type="submit">Send</button>
           </form>
         </div>
         <div id="edActivity" class="ed-tabpanel" hidden><ul id="edActivityList" class="ed-activity"></ul></div>

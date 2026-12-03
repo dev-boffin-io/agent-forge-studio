@@ -134,3 +134,66 @@ test('project API: create, edit, conflict, history, undo and SSE', async (t) => 
 
   await reader.cancel();
 });
+
+test('project API: ghost suggestions and project-scoped sessions', async (t) => {
+  const { child, port } = await startServer();
+  t.after(() => child.kill('SIGKILL'));
+  const base = `http://127.0.0.1:${port}`;
+
+  const created = await json(base + '/api/projects', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'suggest-demo', name: 'Suggest demo' }),
+  });
+  assert.equal(created.status, 201);
+
+  const suggested = await json(base + '/api/projects/suggest-demo/suggest', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ baseRevision: 1, ops: [{ op: 'add_clip', trackId: 'video', file: 'clips/a.mp4', in: 0, out: 2 }] }),
+  });
+  assert.equal(suggested.status, 201);
+  assert.equal(suggested.body.project.clips.length, 0);
+  assert.equal(suggested.body.project.suggestions.length, 1);
+  const sid = suggested.body.project.suggestions[0].id;
+  assert.equal(suggested.body.project.suggestions[0].preview.clips.length, 1);
+
+  const stale = await json(base + '/api/projects/suggest-demo/suggest', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ baseRevision: 1, ops: [{ op: 'add_clip', trackId: 'video', file: 'clips/a.mp4', in: 0, out: 2 }] }),
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.project.revision, 2);
+
+  const accepted = await json(base + '/api/projects/suggest-demo/suggestions/' + sid + '/accept', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.project.revision, 3);
+  assert.equal(accepted.body.project.clips.length, 1);
+  assert.equal(accepted.body.project.suggestions.length, 0);
+
+  const missing = await json(base + '/api/projects/suggest-demo/suggestions/missing/reject', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  });
+  assert.equal(missing.status, 404);
+
+  const session = await json(base + '/api/sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId: 'suggest-demo', agent: 'build', model: 'fake' }),
+  });
+  assert.equal(session.status, 201);
+  assert.equal(session.body.projectId, 'suggest-demo');
+  const listed = await json(base + '/api/sessions?projectId=suggest-demo');
+  assert.deepEqual(listed.body.sessions.map((s) => s.id), [session.body.id]);
+  const other = await json(base + '/api/sessions?projectId=no-such-project');
+  assert.deepEqual(other.body.sessions, []);
+  const badSession = await json(base + '/api/sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId: 'no-such-project' }),
+  });
+  assert.equal(badSession.status, 404);
+  const badChat = await json(base + '/api/chat', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'hello', projectId: 'no-such-project' }),
+  });
+  assert.equal(badChat.status, 404);
+});

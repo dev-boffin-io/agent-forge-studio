@@ -23,6 +23,7 @@
     es: null, snap: true, proxyCache: new Map(), pendingProxy: new Set(),
     imgCache: new Map(), audio: new Map(), videoKey: '', videoClipId: null,
     raf: 0, lastTick: 0, propsSig: '', loaded: false, loadingProject: false,
+    chatSession: null, chatMessages: [], chatStreaming: false, chatRenderQueued: false,
   };
 
   function edStatus(text, cls = '') {
@@ -142,6 +143,7 @@
       connectEvents(id);
       renderAll();
       renderProjectPicker();
+      loadEditorChat().catch(() => {});
       await loadAssets();
       activity(`opened ${S.project.name}`, 'ok');
       edStatus('ready', 'ok');
@@ -165,8 +167,8 @@
       if (data.type === 'ready' && data.project) { adopt(data.project); return; }
       if (data.type !== 'project' || !data.project || data.project.id !== id) return;
       adopt(data.project, data);
-      if (data.author === 'agent' && data.action === 'ops') {
-        activity(`agent ${describeOps(data.ops)}`, 'agent');
+      if (data.author === 'agent' && ['ops', 'suggest', 'accept_suggestion'].includes(data.action)) {
+        activity(`agent ${data.action === 'suggest' ? 'proposed' : data.action === 'accept_suggestion' ? 'accepted a suggestion' : describeOps(data.ops)}`, 'agent');
         loadHistory().catch(() => {});
       }
       if (data.action === 'create') loadProjects().catch(() => {});
@@ -211,7 +213,12 @@
     S.projectAssets = [];
     S.libraryAssets = [];
     S.currentTime = 0;
+    S.chatSession = null;
+    S.chatMessages = [];
+    S.chatStreaming = false;
+    chatHint('Open a project to chat with the editor agent.');
     renderAll();
+    renderChat();
   }
 
   async function newProject() {
@@ -452,6 +459,36 @@
     return Math.max(viewport, Math.ceil(duration * S.pps));
   }
 
+  function suggestionClips(suggestion, trackId) {
+    const out = [];
+    if (!suggestion || !suggestion.preview) return out;
+    for (const clip of suggestion.preview.clips || []) {
+      if (clip.trackId === trackId) out.push({ clip, removed: false });
+    }
+    for (const id of suggestion.preview.removed || []) {
+      const old = clipOf(id);
+      if (old && old.trackId === trackId) out.push({ clip: old, removed: true });
+    }
+    return out;
+  }
+
+  function suggestionHtml(trackId) {
+    const suggestions = Array.isArray(S.project.suggestions) ? S.project.suggestions : [];
+    return suggestions.map((suggestion) => suggestionClips(suggestion, trackId).map(({ clip, removed }) => {
+      const dur = clipDur(clip);
+      const left = Number(clip.start) * S.pps;
+      const width = Math.max(4, dur * S.pps);
+      const label = clip.name || (clip.type === 'text' ? clip.text : base(clip.file)) || clip.id;
+      return `<div class="ed-clip ghost${removed ? ' remove' : ''}" data-suggestion="${esc(suggestion.id)}" data-type="${esc(clip.type)}" style="left:${left}px;width:${width}px" title="${esc(removed ? 'Suggested removal: ' : 'Suggested: ')}${esc(label)}">
+        <span class="ed-clip-label">${removed ? '−' : '✦'} ${esc(String(label).slice(0, 70))}</span>
+        <span class="ed-suggest-actions">
+          <button type="button" data-suggest-accept="${esc(suggestion.id)}" title="Accept suggestion">✓</button>
+          <button type="button" data-suggest-reject="${esc(suggestion.id)}" title="Reject suggestion">✕</button>
+        </span>
+      </div>`;
+    }).join('')).join('');
+  }
+
   function renderTracks() {
     const tracks = $('edTracks');
     const ruler = $('edRuler');
@@ -503,7 +540,7 @@
             <button type="button" data-act="remove-track" title="Remove track">✕</button>
           </span>
         </div>
-        <div class="ed-lane" data-track="${esc(t.id)}" style="width:${laneW}px">${clipHtml}</div>
+        <div class="ed-lane" data-track="${esc(t.id)}" style="width:${laneW}px">${clipHtml}${suggestionHtml(t.id)}</div>
       </div>`;
     }).join('');
   }
@@ -561,6 +598,22 @@
     if (!force && sig === S.propsSig) return;
     S.propsSig = sig;
     let html = '';
+    const pending = Array.isArray(S.project.suggestions) ? S.project.suggestions : [];
+    if (pending.length) {
+      html += `<div class="ed-props-group"><h4>Pending suggestions · ${pending.length}</h4>` + pending.map((sg) => {
+        const pv = sg.preview || { clips: [], removed: [] };
+        const parts = [];
+        if ((pv.clips || []).length) parts.push(`${pv.clips.length} change${pv.clips.length === 1 ? '' : 's'}`);
+        if ((pv.removed || []).length) parts.push(`${pv.removed.length} removal${pv.removed.length === 1 ? '' : 's'}`);
+        return `<div class="ed-field" style="grid-template-columns:1fr auto;gap:6px">
+          <span>${esc(sg.id)} · ${esc(sg.author || 'agent')}${parts.length ? ' · ' + esc(parts.join(', ')) : ''}</span>
+          <span class="ed-prop-actions" style="margin:0;flex-wrap:nowrap">
+            <button class="btn small primary" type="button" data-suggest-accept="${esc(sg.id)}">Accept</button>
+            <button class="btn small ghost" type="button" data-suggest-reject="${esc(sg.id)}">Reject</button>
+          </span>
+        </div>`;
+      }).join('') + '</div>';
+    }
     if (clip) {
       const tr = trackOf(clip.trackId);
       const fx = clip.effects || {};
@@ -677,6 +730,11 @@
   }
 
   async function onPropsClick(e) {
+    const sb = e.target.closest('[data-suggest-accept], [data-suggest-reject]');
+    if (sb) {
+      const accepting = sb.hasAttribute('data-suggest-accept');
+      return decideSuggestion(accepting ? sb.dataset.suggestAccept : sb.dataset.suggestReject, accepting);
+    }
     const btn = e.target.closest('[data-clip-action]');
     if (!btn || !S.selected) return;
     const clip = clipOf(S.selected);
@@ -793,12 +851,14 @@
 
   function onTlPointerDown(e) {
     if (!S.project || e.button !== 0) return;
+    if (e.target.closest('[data-suggest-accept], [data-suggest-reject]')) return;
     const clipEl = e.target.closest('.ed-clip');
     const lane = e.target.closest('.ed-lane') || e.target.closest('.ed-ruler');
     if (!lane) return;
     if (clipEl && e.target.closest('.ed-track-label')) return;
     e.preventDefault();
     if (clipEl) {
+      if (clipEl.classList.contains('ghost')) return;
       const clip = clipOf(clipEl.dataset.id);
       if (!clip) return;
       const tr = trackOf(clip.trackId);
@@ -1241,6 +1301,231 @@
     }
   }
 
+  /* ---------------- editor chat ---------------- */
+
+  function chatHint(text, cls = '') {
+    const el = $('edChatHint');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'ed-chat-hint' + (cls ? ' ' + cls : '');
+  }
+
+  function updateChatControls() {
+    const input = $('edChatInput');
+    const send = $('edChatSend');
+    const off = !S.project || S.chatStreaming;
+    if (input) input.disabled = off;
+    if (send) { send.disabled = off; send.textContent = S.chatStreaming ? '…' : 'Send'; }
+  }
+
+  function renderChat() {
+    const log = $('edChatLog');
+    if (!log) return;
+    if (!S.project) {
+      log.innerHTML = '<div class="ed-msg note">Open a project to use editor chat.</div>';
+      updateChatControls();
+      return;
+    }
+    log.innerHTML = S.chatMessages.length ? S.chatMessages.map((m) => {
+      if (m.role === 'permission') {
+        return `<div class="ed-perm${m.done ? ' done' : ''}" data-perm-card="${esc(m.id)}">
+          <b>Permission needed</b> — the agent wants to run <b>${esc(m.tool || 'tool')}</b>:
+          <code>${esc(m.summary || '')}</code>
+          <div class="row">
+            <button class="btn small primary" type="button" data-perm-id="${esc(m.id)}" data-perm-reply="once">Allow once</button>
+            <button class="btn small" type="button" data-perm-id="${esc(m.id)}" data-perm-reply="always">Always</button>
+            <button class="btn small ghost" type="button" data-perm-id="${esc(m.id)}" data-perm-reply="reject">Reject</button>
+          </div>
+        </div>`;
+      }
+      const cls = m.role === 'user' ? 'user' : m.role === 'assistant' ? 'agent' : 'note';
+      return `<div class="ed-msg ${cls}">${esc(m.text || '')}</div>`;
+    }).join('') : '<div class="ed-msg note">No editor chat yet. Ask the agent for a cut, an overlay or a change to this project.</div>';
+    log.scrollTop = log.scrollHeight;
+    updateChatControls();
+  }
+
+  function scheduleChatRender() {
+    if (S.chatRenderQueued) return;
+    S.chatRenderQueued = true;
+    requestAnimationFrame(() => { S.chatRenderQueued = false; renderChat(); });
+  }
+
+  function chatPush(role, text, extra = {}) {
+    S.chatMessages.push({ role, text: String(text || ''), ...extra });
+    renderChat();
+  }
+
+  async function loadEditorChat() {
+    if (!S.project) return;
+    const projectId = S.project.id;
+    S.chatSession = null;
+    S.chatMessages = [];
+    renderChat();
+    chatHint('Loading editor chat…');
+    try {
+      const data = await req('/api/sessions?projectId=' + encodeURIComponent(projectId));
+      if (!S.project || S.project.id !== projectId) return;
+      const rows = (data.sessions || []).filter((x) => !x.parentId).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      if (!rows.length) {
+        chatHint('No editor chat yet. Send a message to start one; the agent can read and edit this project but cannot render.');
+        return;
+      }
+      const full = await req('/api/sessions/' + encodeURIComponent(rows[0].id));
+      if (!S.project || S.project.id !== projectId) return;
+      S.chatSession = rows[0].id;
+      const all = [...(full.history || []), ...(full.messages || [])];
+      S.chatMessages = all
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.summary && String(m.display || m.content || '').trim())
+        .map((m) => ({ role: m.role, text: String(m.display || m.content || '') }));
+      renderChat();
+      chatHint(`Editor chat · ${rows[0].title || rows[0].id}`);
+    } catch (e) {
+      if (S.project && S.project.id === projectId) chatHint('Editor chat unavailable: ' + e.message, 'err');
+    }
+  }
+
+  async function sendEditorChat(text) {
+    if (!S.project || S.chatStreaming) return;
+    const projectId = S.project.id;
+    chatPush('user', text);
+    S.chatStreaming = true;
+    updateChatControls();
+    chatHint('Editor agent · generating…', 'busy');
+    const body = { text, projectId };
+    const agentSel = $('agent');
+    const modelSel = $('model');
+    if (agentSel && agentSel.value) body.agent = agentSel.value;
+    if (modelSel && modelSel.value) body.model = modelSel.value;
+    if (S.chatSession) body.sessionId = S.chatSession;
+    let assistantIndex = -1;
+    let finished = false;
+
+    const handle = (event) => {
+      if (!S.project || S.project.id !== projectId) return;
+      switch (event.type) {
+        case 'attach':
+          if (event.sessionId) S.chatSession = event.sessionId;
+          if (Array.isArray(event.messages)) {
+            S.chatMessages = event.messages
+              .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.summary && String(m.display || m.content || '').trim())
+              .map((m) => ({ role: m.role, text: String(m.display || m.content || '') }));
+            assistantIndex = -1;
+            renderChat();
+          }
+          break;
+        case 'start':
+          if (event.sessionId) S.chatSession = event.sessionId;
+          break;
+        case 'token':
+          if (assistantIndex < 0) {
+            S.chatMessages.push({ role: 'assistant', text: '' });
+            assistantIndex = S.chatMessages.length - 1;
+          }
+          S.chatMessages[assistantIndex].text += event.text || '';
+          scheduleChatRender();
+          break;
+        case 'tool_call':
+          if (event.name && (String(event.name).startsWith('project_') || event.name === 'todo_write')) chatPush('note', `⚙ ${event.name}`);
+          break;
+        case 'tool_result':
+          if (!event.ok) {
+            const msg = (event.result && (event.result.error || event.result.message)) || 'tool failed';
+            chatPush('note', `✖ ${event.name}: ${msg}`);
+          }
+          break;
+        case 'permission_request':
+          chatPush('permission', '', { id: event.id, tool: event.tool, summary: event.summary });
+          break;
+        case 'permission_resolved': {
+          const card = S.chatMessages.find((m) => m.role === 'permission' && m.id === event.id);
+          if (card) { card.done = true; renderChat(); }
+          break;
+        }
+        case 'question':
+          chatPush('note', `❓ ${event.question || 'The agent has a question.'}`);
+          setTimeout(() => {
+            const answer = window.prompt(event.question || 'Answer the agent:', '');
+            if (answer != null) req('/api/answer', { method: 'POST', body: JSON.stringify({ id: event.id, answer }) }).catch((err) => chatPush('note', '✖ ' + err.message));
+          }, 0);
+          break;
+        case 'info':
+          if (event.text) chatPush('note', event.text);
+          break;
+        case 'warning':
+          chatPush('note', '⚠ ' + (event.message || ''));
+          break;
+        case 'error':
+          finished = true;
+          chatPush('note', '✖ ' + (event.message || 'agent error'));
+          chatHint('Editor chat error', 'err');
+          break;
+        case 'aborted':
+          finished = true;
+          chatPush('note', '■ stopped — completed edits are saved.');
+          break;
+        case 'done':
+          finished = true;
+          break;
+      }
+    };
+
+    try {
+      const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!res.ok || !res.body) {
+        let msg = `HTTP ${res.status}`;
+        try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+        throw new Error(msg);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n\n')) !== -1) {
+          const chunk = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          for (const line of chunk.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            let ev;
+            try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+            try { handle(ev); } catch (err) { console.error('editor chat event failed', err); }
+          }
+        }
+      }
+      if (assistantIndex >= 0 && !S.chatMessages[assistantIndex].text.trim()) S.chatMessages.splice(assistantIndex, 1);
+      if (!finished) chatHint('Editor chat ready');
+    } catch (e) {
+      chatPush('note', '✖ ' + e.message);
+      chatHint('Editor chat error', 'err');
+    } finally {
+      if (S.project && S.project.id === projectId) {
+        S.chatStreaming = false;
+        renderChat();
+        if (!$('edChatHint').classList.contains('err')) chatHint('Editor chat ready');
+        if (S.chatSession) loadHistory().catch(() => {});
+      }
+    }
+  }
+
+  async function decideSuggestion(id, accepting) {
+    if (!S.project || !id) return;
+    try {
+      const data = await req('/api/projects/' + encodeURIComponent(S.project.id) + '/suggestions/' + encodeURIComponent(id) + '/' + (accepting ? 'accept' : 'reject'), {
+        method: 'POST', body: JSON.stringify({ author: 'user' }),
+      });
+      if (data.project) adopt(data.project);
+      activity(`${accepting ? 'accepted' : 'rejected'} suggestion ${id}`, 'ok');
+    } catch (e) {
+      if (e.project) adopt(e.project);
+      edStatus(e.message, 'err');
+      activity(e.message, 'err');
+    }
+  }
+
   /* ---------------- wiring ---------------- */
 
   function bind() {
@@ -1276,7 +1561,31 @@
     });
 
     $('edTlScroll').addEventListener('pointerdown', onTlPointerDown);
-    $('edTracks').addEventListener('click', (e) => onTrackClick(e));
+    $('edTracks').addEventListener('click', (e) => {
+      const sb = e.target.closest('[data-suggest-accept], [data-suggest-reject]');
+      if (sb) {
+        const accepting = sb.hasAttribute('data-suggest-accept');
+        decideSuggestion(accepting ? sb.dataset.suggestAccept : sb.dataset.suggestReject, accepting);
+        return;
+      }
+      onTrackClick(e).catch((err) => { activity(err.message, 'err'); edStatus(err.message, 'err'); });
+    });
+    $('edChatLog').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-perm-id]');
+      if (!b) return;
+      const card = S.chatMessages.find((m) => m.role === 'permission' && m.id === b.dataset.permId);
+      if (card) { card.done = true; renderChat(); }
+      try { await req('/api/permission', { method: 'POST', body: JSON.stringify({ id: b.dataset.permId, reply: b.dataset.permReply }) }); }
+      catch (err) { chatPush('note', '✖ ' + err.message); }
+    });
+    $('edChatForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('edChatInput');
+      const text = String(input.value || '').trim();
+      if (!text || !S.project || S.chatStreaming) return;
+      input.value = '';
+      sendEditorChat(text);
+    });
     $('edZoomIn').addEventListener('click', () => { S.pps = clamp(S.pps * 1.25, 4, 500); renderTracks(); renderPlayhead(); });
     $('edZoomOut').addEventListener('click', () => { S.pps = clamp(S.pps / 1.25, 4, 500); renderTracks(); renderPlayhead(); });
     $('edFit').addEventListener('click', () => {
@@ -1320,6 +1629,7 @@
     bind();
     renderActivity();
     renderAssets();
+    renderChat();
     S.loaded = false;
   }
 
