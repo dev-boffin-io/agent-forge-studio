@@ -15,6 +15,10 @@ Endpoints:
     POST /jobs      -> same body as /render; also accepts "cuts": [{file,start,dur}] to render an edited
                        timeline instead of the automatic plan. GET /jobs/{id} reports
                        {status, progress, stage, detail}; POST /jobs/{id}/cancel stops a job.
+    POST /proxy     -> cached 360p H.264 preview {path, out?, shortSide?}
+    POST /thumbs    -> cached thumbnail contact sheet {path, out?, count?, width?, columns?}
+    POST /waveform  -> cached audio waveform PNG {path, out?, width?, height?, color?}
+                       each also has /<name>/jobs + /<name>/jobs/{id}/cancel for progress/cancel
     POST /thumbnail -> draws a 1280x720 PNG from a title
 """
 
@@ -44,6 +48,11 @@ _JOBS = jobs.JobRegistry(
     queue_wait=float(os.environ.get("YT_RENDER_QUEUE_WAIT", "900")),
 )
 _SYNC_WAIT = float(os.environ.get("YT_RENDER_WAIT", "3600"))
+_MEDIA_JOBS = jobs.JobRegistry(
+    "media",
+    slots=max(1, int(os.environ.get("YT_MEDIA_JOBS", "2"))),
+    queue_wait=float(os.environ.get("YT_MEDIA_QUEUE_WAIT", "900")),
+)
 
 
 class Shot(BaseModel):
@@ -86,6 +95,28 @@ class ThumbReq(BaseModel):
     out: str | None = None
 
 
+class ProxyReq(BaseModel):
+    path: str
+    out: str | None = None
+    shortSide: int | None = 360
+
+
+class StripReq(BaseModel):
+    path: str
+    out: str | None = None
+    count: int | None = 10
+    width: int | None = 160
+    columns: int | None = 5
+
+
+class WaveformReq(BaseModel):
+    path: str
+    out: str | None = None
+    width: int | None = 800
+    height: int | None = 160
+    color: str | None = None
+
+
 def _unique(default_dir_name: str, stem: str, suffix: str) -> Path:
     return Path(tempfile.gettempdir()) / default_dir_name / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}"
 
@@ -103,6 +134,50 @@ def _render_out(req: RenderReq) -> Path:
     return p
 
 
+def _media_out(req_out: str | None, stem: str, suffix: str) -> Path:
+    out = Path(req_out) if req_out else _unique("ytforge-media", stem, suffix)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _media_wait(started: dict) -> dict:
+    job = _MEDIA_JOBS.wait(started["jobId"], _SYNC_WAIT)
+    if not job:
+        raise HTTPException(status_code=404, detail="media job disappeared")
+    if job["status"] == "failed":
+        raise HTTPException(status_code=job.get("statusCode") or 500, detail=job["error"] or "media job failed")
+    return job["result"]
+
+
+def _proxy_job(req: ProxyReq, update) -> dict:
+    try:
+        return core.proxy(req.path, _media_out(req.out, "proxy", ".mp4"),
+                          short_side=req.shortSide or 360, on_progress=update,
+                          cancel=getattr(update, "cancelled", None))
+    except core.RenderError as e:
+        raise jobs.JobError(str(e), e.status) from e
+
+
+def _strip_job(req: StripReq, update) -> dict:
+    try:
+        return core.thumbnail_strip(req.path, _media_out(req.out, "thumbs", ".jpg"),
+                                    count=req.count or 10, width=req.width or 160,
+                                    columns=req.columns or 5, on_progress=update,
+                                    cancel=getattr(update, "cancelled", None))
+    except core.RenderError as e:
+        raise jobs.JobError(str(e), e.status) from e
+
+
+def _waveform_job(req: WaveformReq, update) -> dict:
+    try:
+        return core.waveform(req.path, _media_out(req.out, "waveform", ".png"),
+                             width=req.width or 800, height=req.height or 160,
+                             color=req.color, on_progress=update,
+                             cancel=getattr(update, "cancelled", None))
+    except core.RenderError as e:
+        raise jobs.JobError(str(e), e.status) from e
+
+
 def _usable(binary: str) -> bool:
     if not shutil.which(binary):
         return False
@@ -114,7 +189,8 @@ def _usable(binary: str) -> bool:
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "ffmpeg": _usable("ffmpeg") and _usable("ffprobe"), "jobs": _JOBS.snapshot()}
+    return {"ok": True, "ffmpeg": _usable("ffmpeg") and _usable("ffprobe"),
+            "jobs": _JOBS.snapshot(), "mediaJobs": _MEDIA_JOBS.snapshot()}
 
 
 def _render_job(req: RenderReq, update) -> dict:
@@ -131,6 +207,100 @@ def _render_job(req: RenderReq, update) -> dict:
     except core.RenderError as e:
         raise jobs.JobError(str(e), e.status) from e
     return result
+
+
+@app.post("/proxy")
+def proxy(req: ProxyReq) -> dict:
+    return _media_wait(_MEDIA_JOBS.start(lambda update: _proxy_job(req, update), "proxy"))
+
+
+@app.post("/proxy/jobs", status_code=202)
+def start_proxy(req: ProxyReq) -> dict:
+    return _MEDIA_JOBS.start(lambda update: _proxy_job(req, update), "proxy")
+
+
+@app.get("/proxy/jobs/{job_id}")
+def proxy_job_status(job_id: str) -> dict:
+    job = _MEDIA_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown proxy job")
+    return job
+
+
+@app.post("/proxy/jobs/{job_id}/cancel")
+def proxy_job_cancel(job_id: str) -> dict:
+    job = _MEDIA_JOBS.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown proxy job")
+    return job
+
+
+@app.post("/thumbs")
+def thumbs(req: StripReq) -> dict:
+    return _media_wait(_MEDIA_JOBS.start(lambda update: _strip_job(req, update), "thumbs"))
+
+
+@app.post("/thumbs/jobs", status_code=202)
+def start_thumbs(req: StripReq) -> dict:
+    return _MEDIA_JOBS.start(lambda update: _strip_job(req, update), "thumbs")
+
+
+@app.get("/thumbs/jobs/{job_id}")
+def thumbs_job_status(job_id: str) -> dict:
+    job = _MEDIA_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown thumbnail-strip job")
+    return job
+
+
+@app.post("/thumbs/jobs/{job_id}/cancel")
+def thumbs_job_cancel(job_id: str) -> dict:
+    job = _MEDIA_JOBS.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown thumbnail-strip job")
+    return job
+
+
+@app.post("/waveform")
+def waveform(req: WaveformReq) -> dict:
+    return _media_wait(_MEDIA_JOBS.start(lambda update: _waveform_job(req, update), "waveform"))
+
+
+@app.post("/waveform/jobs", status_code=202)
+def start_waveform(req: WaveformReq) -> dict:
+    return _MEDIA_JOBS.start(lambda update: _waveform_job(req, update), "waveform")
+
+
+@app.get("/waveform/jobs/{job_id}")
+def waveform_job_status(job_id: str) -> dict:
+    job = _MEDIA_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown waveform job")
+    return job
+
+
+@app.post("/waveform/jobs/{job_id}/cancel")
+def waveform_job_cancel(job_id: str) -> dict:
+    job = _MEDIA_JOBS.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown waveform job")
+    return job
+
+
+@app.get("/media/jobs/{job_id}")
+def media_job_status(job_id: str) -> dict:
+    job = _MEDIA_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown media job")
+    return job
+
+
+@app.post("/media/jobs/{job_id}/cancel")
+def media_job_cancel(job_id: str) -> dict:
+    job = _MEDIA_JOBS.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="unknown media job")
+    return job
 
 
 @app.post("/plan")

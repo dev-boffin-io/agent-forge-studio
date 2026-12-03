@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -416,6 +417,222 @@ def _prune_cache(cache: Path | None, keep: set[Path], max_bytes: int | None = No
             total -= size
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------------------------
+# Editor media helpers: proxy, thumbnail strip, waveform
+# ---------------------------------------------------------------------------------------------
+
+def _media_cache(env_name: str, default_name: str) -> Path | None:
+    raw = (os.environ.get(env_name) or os.environ.get("YT_MEDIA_CACHE") or "").strip()
+    if raw.lower() in ("off", "0", "false", "no"):
+        return None
+    d = Path(raw) if raw else Path(tempfile.gettempdir()) / default_name
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return d
+
+
+def _source_key(path: Path, extra: list) -> str:
+    st = path.stat()
+    blob = json.dumps([str(path.resolve()), st.st_mtime_ns, st.st_size, *extra, "media-v1"])
+    return hashlib.sha1(blob.encode()).hexdigest()[:24]
+
+
+def _copy_atomic(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.stem}.{uuid.uuid4().hex[:8]}.part{dst.suffix}")
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _cache_copy(cache_path: Path, out: Path) -> None:
+    try:
+        _copy_atomic(cache_path, out)
+    except OSError:
+        pass
+
+
+def _proxy_size(info: dict, short_side: int) -> tuple[int, int]:
+    short = max(120, min(int(short_side or 360), 1080))
+    w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+    if not w or not h:
+        return short, short
+    if w >= h:
+        nw, nh = round(short * w / h), short
+    else:
+        nw, nh = short, round(short * h / w)
+    nw, nh = max(2, nw - nw % 2), max(2, nh - nh % 2)
+    return nw, nh
+
+
+def proxy(path: str | Path, out: str | Path, short_side: int = 360, on_progress=None, cancel=None) -> dict:
+    """Create a small H.264 preview proxy (default 360 px on the short edge), cached by source identity."""
+    def report(v, stage, detail=""):
+        if on_progress:
+            on_progress(v, stage, detail)
+
+    src = Path(path)
+    if not src.is_file():
+        raise RenderError(f"clip not found: {src}", 404)
+    info = probe(src)
+    if not info:
+        raise RenderError(f"unreadable video: {src}", 400)
+    w, h = _proxy_size(info, short_side)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cache = _media_cache("YT_PROXY_CACHE", "ytforge-proxy-cache")
+    cached = False
+    cache_path = None
+    if cache:
+        cache_path = cache / f"{_source_key(src, [w, h, 'proxy'])}.mp4"
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _copy_atomic(cache_path, out)
+                cached = True
+        except OSError:
+            cache_path = None
+    if not cached:
+        report(0.1, "proxy", f"{src.name} -> {w}x{h}")
+        part = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.mp4'}")
+        try:
+            _run(["ffmpeg", "-y", "-v", "error", "-i", str(src),
+                  "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                  "-vf", f"scale={w}:{h}:flags=bicubic",
+                  "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p",
+                  "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(part)],
+                 "creating the proxy", cancel=cancel)
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
+        if cache_path:
+            try:
+                _copy_atomic(out, cache_path)
+            except OSError:
+                pass
+    report(1.0, "done", str(out))
+    return {
+        "proxy": str(out), "width": w, "height": h, "duration": round(float(info.get("duration") or 0), 3),
+        "cached": cached, "source": str(src),
+    }
+
+
+def thumbnail_strip(path: str | Path, out: str | Path, count: int = 10, width: int = 160,
+                    columns: int = 5, on_progress=None, cancel=None) -> dict:
+    """A contact sheet of evenly-spaced frames (one JPEG, row-major)."""
+    def report(v, stage, detail=""):
+        if on_progress:
+            on_progress(v, stage, detail)
+
+    src = Path(path)
+    if not src.is_file():
+        raise RenderError(f"clip not found: {src}", 404)
+    info = probe(src)
+    if not info:
+        raise RenderError(f"unreadable video: {src}", 400)
+    duration = float(info.get("duration") or 0)
+    if duration <= 0:
+        raise RenderError("cannot make a thumbnail strip for a clip with no duration", 400)
+    count = max(1, min(int(count or 10), 60))
+    width = max(64, min(int(width or 160), 640))
+    width -= width % 2
+    columns = max(1, min(int(columns or 5), 10))
+    rows = math.ceil(count / columns)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cache = _media_cache("YT_STRIP_CACHE", "ytforge-strip-cache")
+    cached = False
+    cache_path = None
+    if cache:
+        cache_path = cache / f"{_source_key(src, [count, width, columns, 'strip'])}.jpg"
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _copy_atomic(cache_path, out)
+                cached = True
+        except OSError:
+            cache_path = None
+    if not cached:
+        report(0.1, "thumbnails", f"{count} frames from {src.name}")
+        fps = count / duration
+        vf = f"fps={fps:.6f},scale={width}:-2,tile={columns}x{rows}"
+        part = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.jpg'}")
+        try:
+            _run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vf", vf,
+                  "-frames:v", "1", "-q:v", "3", "-an", str(part)],
+                 "creating the thumbnail strip", cancel=cancel)
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
+        if cache_path:
+            try:
+                _copy_atomic(out, cache_path)
+            except OSError:
+                pass
+    report(1.0, "done", str(out))
+    return {
+        "strip": str(out), "count": count, "columns": columns, "rows": rows, "width": width,
+        "duration": round(duration, 3), "cached": cached, "source": str(src),
+    }
+
+
+def waveform(path: str | Path, out: str | Path, width: int = 800, height: int = 160,
+             color: str | None = None, on_progress=None, cancel=None) -> dict:
+    """Render an audio waveform PNG for the editor timeline."""
+    def report(v, stage, detail=""):
+        if on_progress:
+            on_progress(v, stage, detail)
+
+    src = Path(path)
+    if not src.is_file():
+        raise RenderError(f"audio not found: {src}", 404)
+    duration = probe_audio_duration(src)
+    if duration <= 0:
+        raise RenderError(f"unreadable audio: {src}", 400)
+    width = max(64, min(int(width or 800), 4000))
+    height = max(32, min(int(height or 160), 1000))
+    raw = str(color or "").strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", raw):
+        raw = "#4ade80"
+    col = "0x" + raw[1:]
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cache = _media_cache("YT_WAVEFORM_CACHE", "ytforge-waveform-cache")
+    cached = False
+    cache_path = None
+    if cache:
+        cache_path = cache / f"{_source_key(src, [width, height, col, 'wave'])}.png"
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _copy_atomic(cache_path, out)
+                cached = True
+        except OSError:
+            cache_path = None
+    if not cached:
+        report(0.1, "waveform", src.name)
+        part = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.png'}")
+        try:
+            _run(["ffmpeg", "-y", "-v", "error", "-i", str(src),
+                  "-filter_complex", f"aformat=channel_layouts=mono,showwavespic=s={width}x{height}:colors={col}",
+                  "-frames:v", "1", "-an", str(part)],
+                 "creating the waveform", cancel=cancel)
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
+        if cache_path:
+            try:
+                _copy_atomic(out, cache_path)
+            except OSError:
+                pass
+    report(1.0, "done", str(out))
+    return {
+        "waveform": str(out), "width": width, "height": height,
+        "duration": round(duration, 3), "cached": cached, "source": str(src),
+    }
 
 
 # ---------------------------------------------------------------------------------------------

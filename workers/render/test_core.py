@@ -359,6 +359,72 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(new.exists())            # budget reached
 
 
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe unavailable or unusable")
+class MediaTests(unittest.TestCase):
+    """Editor proxies, thumbnail strips and waveforms."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.clip = cls.tmp / "clip.mp4"
+        ff("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=4",
+           "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(cls.clip))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self._old = {k: core.os.environ.get(k) for k in ("YT_MEDIA_CACHE", "YT_PROXY_CACHE", "YT_STRIP_CACHE", "YT_WAVEFORM_CACHE")}
+        self.cache = self.tmp / f"cache-{id(self)}"
+        core.os.environ["YT_PROXY_CACHE"] = str(self.cache / "proxy")
+        core.os.environ["YT_STRIP_CACHE"] = str(self.cache / "strip")
+        core.os.environ["YT_WAVEFORM_CACHE"] = str(self.cache / "wave")
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                core.os.environ.pop(k, None)
+            else:
+                core.os.environ[k] = v
+
+    def test_proxy_is_small_cached_and_playable(self):
+        out = self.tmp / "proxy.mp4"
+        res = core.proxy(self.clip, out, short_side=180)
+        self.assertTrue(out.is_file())
+        self.assertEqual((res["width"], res["height"]), (240, 180))
+        self.assertFalse(res["cached"])
+        info = core.probe(out)
+        self.assertEqual((info["width"], info["height"]), (240, 180))
+        again = core.proxy(self.clip, self.tmp / "proxy2.mp4", short_side=180)
+        self.assertTrue(again["cached"])
+        self.assertTrue((self.tmp / "proxy2.mp4").is_file())
+
+    def test_thumbnail_strip_is_a_contact_sheet(self):
+        out = self.tmp / "strip.jpg"
+        res = core.thumbnail_strip(self.clip, out, count=6, width=120, columns=3)
+        data = out.read_bytes()
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+        self.assertGreater(len(data), 1000)
+        self.assertEqual((res["count"], res["columns"], res["rows"]), (6, 3, 2))
+        self.assertFalse(res["cached"])
+        self.assertTrue(core.thumbnail_strip(self.clip, self.tmp / "strip2.jpg", 6, 120, 3)["cached"])
+
+    def test_waveform_png_and_validation(self):
+        out = self.tmp / "wave.png"
+        res = core.waveform(self.clip, out, width=320, height=80, color="#ff0000")
+        self.assertTrue(out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual((res["width"], res["height"]), (320, 80))
+        self.assertTrue(core.waveform(self.clip, self.tmp / "wave2.png", 320, 80, "#ff0000")["cached"])
+        with self.assertRaises(core.RenderError) as cm:
+            core.waveform(self.tmp / "none.mp3", self.tmp / "x.png")
+        self.assertEqual(cm.exception.status, 404)
+        with self.assertRaises(core.RenderError) as cm:
+            core.proxy(self.tmp / "none.mp4", self.tmp / "x.mp4")
+        self.assertEqual(cm.exception.status, 404)
+
+
 import time
 
 

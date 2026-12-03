@@ -30,6 +30,7 @@ const log = require('./lib/log');
 const { statusFor, explain } = require('./lib/errors');
 const timeline = require('./lib/timeline');
 const project = require('./lib/project');
+const projectAssets = require('./lib/project-assets');
 const { serveFile, downloadBlockedReason } = require('./lib/serve-file');
 const { createWaker } = require('./lib/wake');
 const { createGuard, hostOnly, parseCookies: parseGuardCookies } = require('./lib/guard');
@@ -558,6 +559,17 @@ async function handleApi(req, res, url) {
       throw e;
     }
   }
+  if ((pathname === '/api/assets' || pathname === '/api/library/assets') && method === 'GET') {
+    return sendJson(res, 200, { assets: projectAssets.listAssets() });
+  }
+  if ((pathname === '/api/assets/import' || pathname === '/api/library/assets/import') && method === 'POST') {
+    const b = await readBody(req);
+    try { return sendJson(res, 201, { asset: projectAssets.importAsset({ source: b.source, as: b.as, overwrite: !!b.overwrite }) }); }
+    catch (e) {
+      if (e instanceof projectAssets.AssetError) return sendJson(res, e.status, { error: e.message, code: e.code });
+      throw e;
+    }
+  }
   if (seg[1] === 'projects' && seg.length >= 3) {
     const id = seg[2];
     if (seg.length === 4 && seg[3] === 'events' && method === 'GET') {
@@ -579,6 +591,13 @@ async function handleApi(req, res, url) {
       if (seg.length === 4 && seg[3] === 'history' && method === 'GET') {
         return sendJson(res, 200, { history: project.history(id, { limit: Number(url.searchParams.get('limit')) || 200 }) });
       }
+      if (seg.length === 4 && seg[3] === 'assets' && method === 'GET') {
+        return sendJson(res, 200, { assets: projectAssets.listAssets({ projectId: id }) });
+      }
+      if (seg.length === 5 && seg[3] === 'assets' && seg[4] === 'import' && method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 201, { asset: projectAssets.importAsset({ projectId: id, source: b.source, as: b.as, overwrite: !!b.overwrite }) });
+      }
       if (seg.length === 4 && seg[3] === 'ops' && method === 'POST') {
         const b = await readBody(req);
         if (b.baseRevision === undefined || b.baseRevision === null) return sendJson(res, 400, { error: 'baseRevision is required' });
@@ -598,6 +617,7 @@ async function handleApi(req, res, url) {
       }
     } catch (e) {
       if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code, ...(e.project ? { project: e.project } : {}) });
+      if (e instanceof projectAssets.AssetError) return sendJson(res, e.status, { error: e.message, code: e.code });
       throw e;
     }
   }

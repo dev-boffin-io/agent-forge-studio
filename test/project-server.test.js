@@ -49,6 +49,22 @@ test('project API: create, edit, conflict, history, undo and SSE', async (t) => 
   assert.equal(created.body.project.revision, 1);
   assert.equal(created.body.project.tracks.length, 6);
 
+  const imported = await json(base + '/api/projects/demo/assets/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'clips/a.mp4', as: 'intro.mp4' }),
+  });
+  assert.equal(imported.status, 201);
+  assert.equal(imported.body.asset.file, 'projects/demo/assets/intro.mp4');
+  const projectAssets = await json(base + '/api/projects/demo/assets');
+  assert.deepEqual(projectAssets.body.assets.map((a) => a.name), ['intro.mp4']);
+  const shared = await json(base + '/api/assets/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'clips/a.mp4' }),
+  });
+  assert.equal(shared.body.asset.file, 'assets/library/a.mp4');
+  const library = await json(base + '/api/assets');
+  assert.deepEqual(library.body.assets.map((a) => a.file), ['assets/library/a.mp4']);
+
   const events = await fetch(base + '/api/projects/demo/events');
   assert.equal(events.status, 200);
   assert.equal(events.headers.get('content-type'), 'text/event-stream; charset=utf-8');
