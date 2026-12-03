@@ -34,7 +34,14 @@
     </div>
   </header>
 
-  <main class="layout">
+  <nav class="viewtabs" aria-label="Workspace views">
+    <button id="viewAgentTab" class="viewtab active" type="button" data-view="agent" aria-selected="true">Agent</button>
+    <button id="viewEditorTab" class="viewtab" type="button" data-view="editor" aria-selected="false">Editor</button>
+    <span class="viewtab-spacer"></span>
+    <span id="editorTabStatus" class="status" hidden></span>
+  </nav>
+
+  <main class="layout" id="agentView">
     <div class="side" id="sidePanels">
       <div class="side-head">
         <span class="side-title">Panels</span>
@@ -119,6 +126,120 @@
         </form>
       </div>
     </section>
+  </main>
+
+  <main id="editorView" class="editor-view" hidden>
+    <div class="ed-head">
+      <div class="row ed-head-left">
+        <label class="ed-project-pick"><span>Project</span><select id="edProject"></select></label>
+        <button id="edNewProject" class="btn small" type="button" title="Create a project">+ New</button>
+        <button id="edRefresh" class="btn small ghost" type="button" title="Reload projects and history">↻</button>
+      </div>
+      <div class="row ed-head-right">
+        <span id="edMode" class="status" title="Agent editing mode">direct</span>
+        <span id="edRev" class="status" title="Project revision">rev —</span>
+        <button id="edUndo" class="btn small ghost" type="button" title="Undo the last project edit">Undo</button>
+        <button id="edRedo" class="btn small ghost" type="button" title="Redo">Redo</button>
+      </div>
+    </div>
+
+    <div class="ed-grid">
+      <aside class="ed-side ed-left">
+        <section class="ed-panel">
+          <div class="ed-panel-head"><h3>Assets</h3><span id="edAssetCount" class="ed-dim"></span></div>
+          <div class="ed-seg" role="tablist">
+            <button class="ed-segbtn active" type="button" data-assets="project">Project</button>
+            <button class="ed-segbtn" type="button" data-assets="library">Library</button>
+          </div>
+          <div id="edAssetList" class="ed-assets"></div>
+          <div class="ed-import">
+            <input id="edImportPath" type="text" placeholder="workspace path, e.g. footage/a.mp4" spellcheck="false" autocomplete="off" />
+            <div class="row">
+              <select id="edImportWhere" title="Where to copy the asset">
+                <option value="project">Project assets</option>
+                <option value="library">Shared library</option>
+              </select>
+              <button id="edImportBtn" class="btn small" type="button">Import</button>
+            </div>
+            <div class="row ed-add-row">
+              <select id="edAddTrack" title="Track for the next asset or text clip"></select>
+              <button id="edAddText" class="btn small" type="button" title="Add a text clip at the playhead">+ Text</button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="ed-center">
+        <div id="edStage" class="ed-stage">
+          <video id="edVideo" playsinline preload="metadata"></video>
+          <canvas id="edOverlay"></canvas>
+          <div id="edPreviewEmpty" class="ed-preview-empty">
+            <b>No project open</b>
+            <span>Create a project or pick one above.</span>
+          </div>
+          <div id="edPreviewLoading" class="ed-preview-loading" hidden>preparing preview…</div>
+        </div>
+        <div class="ed-playbar">
+          <button id="edPlay" class="btn small primary" type="button" title="Play / pause (Space)">▶</button>
+          <span id="edTime" class="ed-time">0:00.0</span>
+          <input id="edSeek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Playhead" />
+          <span id="edDuration" class="ed-time">0:00.0</span>
+          <label class="ed-volume" title="Preview volume">🔊 <input id="edVolume" type="range" min="0" max="1" step="0.01" value="0.85" /></label>
+          <span id="edProxyStatus" class="ed-dim" title="Preview proxy status"></span>
+        </div>
+
+        <div class="ed-timeline">
+          <div class="ed-tl-tools">
+            <button id="edZoomOut" class="btn small ghost" type="button" title="Zoom out">−</button>
+            <span id="edZoomLabel" class="ed-dim"></span>
+            <button id="edZoomIn" class="btn small ghost" type="button" title="Zoom in">+</button>
+            <button id="edFit" class="btn small ghost" type="button" title="Fit the whole project">Fit</button>
+            <label class="ed-check"><input id="edSnap" type="checkbox" checked /> Snap</label>
+            <span class="viewtab-spacer"></span>
+            <select id="edNewTrackType" title="New track type">
+              <option value="video">video</option>
+              <option value="overlay">overlay</option>
+              <option value="text">text</option>
+              <option value="voice">voice</option>
+              <option value="music">music</option>
+              <option value="captions">captions</option>
+            </select>
+            <button id="edAddTrackBtn" class="btn small ghost" type="button" title="Add a track">+ Track</button>
+          </div>
+          <div id="edTlScroll" class="ed-tl-scroll">
+            <div id="edTlContent" class="ed-tl-content">
+              <div class="ed-ruler-row">
+                <div class="ed-ruler-label"><span>Timeline</span></div>
+                <div id="edRuler" class="ed-ruler"></div>
+              </div>
+              <div id="edTracks" class="ed-tracks"></div>
+              <div id="edPlayhead" class="ed-playhead" title="Drag to scrub"></div>
+            </div>
+          </div>
+          <div class="ed-tl-hint">Drag clips to move, use the edge handles to trim. Space plays. Delete removes a clip, S splits at the playhead.</div>
+        </div>
+      </section>
+
+      <aside class="ed-side ed-right">
+        <div class="ed-tabs" role="tablist">
+          <button class="ed-tab active" type="button" data-edtab="props">Properties</button>
+          <button class="ed-tab" type="button" data-edtab="history">History</button>
+          <button class="ed-tab" type="button" data-edtab="chat">Editor Chat</button>
+          <button class="ed-tab" type="button" data-edtab="activity">Activity</button>
+        </div>
+        <div id="edProps" class="ed-tabpanel"></div>
+        <div id="edHistory" class="ed-tabpanel" hidden></div>
+        <div id="edChat" class="ed-tabpanel" hidden>
+          <div id="edChatLog" class="ed-chatlog"></div>
+          <div class="ed-chat-hint">The project-aware editor chat is connected with the editor tools in the next build phase. Until then, use the Agent tab for general work; edits made there on the project appear here live.</div>
+          <form id="edChatForm" class="ed-chat-form">
+            <input id="edChatInput" type="text" placeholder="Editor chat (coming next)" disabled />
+            <button class="btn small primary" type="submit" disabled>Send</button>
+          </form>
+        </div>
+        <div id="edActivity" class="ed-tabpanel" hidden><ul id="edActivityList" class="ed-activity"></ul></div>
+      </aside>
+    </div>
   </main>
 
   <div id="menuScrim" class="scrim" aria-hidden="true"></div>
@@ -342,5 +463,6 @@
 
   <script src="/markdown.js"></script>
   <script src="/app.js"></script>
+  <script src="/editor.js"></script>
 </body>
 </html>

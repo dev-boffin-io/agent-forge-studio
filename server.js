@@ -598,6 +598,38 @@ async function handleApi(req, res, url) {
         const b = await readBody(req);
         return sendJson(res, 201, { asset: projectAssets.importAsset({ projectId: id, source: b.source, as: b.as, overwrite: !!b.overwrite }) });
       }
+      if (seg.length === 4 && ['proxy', 'thumbs', 'waveform'].includes(seg[3]) && method === 'POST') {
+        const b = await readBody(req);
+        if (!b.file) return sendJson(res, 400, { error: 'file is required' });
+        project.get(id);
+        let src;
+        try { src = ws.safeResolve(b.file); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+        let stat;
+        try { stat = fs.statSync(src); } catch { return sendJson(res, 404, { error: `file not found: ${b.file}`, code: 'not_found' }); }
+        if (!stat.isFile()) return sendJson(res, 400, { error: 'file must be a regular file' });
+        const kind = seg[3];
+        const opts = kind === 'proxy'
+          ? { shortSide: Math.max(120, Math.min(1080, Math.trunc(Number(b.shortSide) || 360))) }
+          : kind === 'thumbs'
+            ? { count: Math.max(1, Math.min(60, Math.trunc(Number(b.count) || 10))), width: Math.max(64, Math.min(640, Math.trunc(Number(b.width) || 160))), columns: Math.max(1, Math.min(10, Math.trunc(Number(b.columns) || 5))) }
+            : { width: Math.max(64, Math.min(4000, Math.trunc(Number(b.width) || 800))), height: Math.max(32, Math.min(1000, Math.trunc(Number(b.height) || 160))) };
+        const suffix = kind === 'proxy' ? '.mp4' : kind === 'thumbs' ? '.jpg' : '.png';
+        const hash = crypto.createHash('sha1')
+          .update([ws.rel(src), stat.size, stat.mtimeMs, kind, JSON.stringify(opts)].join('|'))
+          .digest('hex').slice(0, 20);
+        const outAbs = path.join(project.projectFiles(id).proxies, `${kind}-${hash}${suffix}`);
+        fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+        const file = ws.rel(outAbs);
+        if (fs.existsSync(outAbs) && fs.statSync(outAbs).size > 0) return sendJson(res, 200, { file, cached: true, ...opts });
+        const platform = require('./lib/platform-tools');
+        const payload = { path: src, out: outAbs, ...opts };
+        try {
+          const result = await platform.workerPost(cfg.loadConfig(), 'render', '/' + kind, payload);
+          return sendJson(res, 200, { file, cached: !!result.cached, ...opts, ...result, [kind === 'proxy' ? 'proxy' : kind === 'thumbs' ? 'strip' : 'waveform']: file });
+        } catch (e) {
+          return sendJson(res, 502, { error: `render worker unavailable: ${e.message}` });
+        }
+      }
       if (seg.length === 4 && seg[3] === 'ops' && method === 'POST') {
         const b = await readBody(req);
         if (b.baseRevision === undefined || b.baseRevision === null) return sendJson(res, 400, { error: 'baseRevision is required' });

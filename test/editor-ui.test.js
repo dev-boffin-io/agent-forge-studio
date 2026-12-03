@@ -1,0 +1,28 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+const editor = fs.readFileSync(path.join(root, 'public', 'editor.js'), 'utf8');
+
+test('editor UI: every static element id is unique', () => {
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+  const seen = new Set();
+  const dupes = new Set();
+  for (const id of ids) {
+    if (seen.has(id)) dupes.add(id);
+    seen.add(id);
+  }
+  assert.deepEqual([...dupes], []);
+});
+
+test('editor UI: editor.js only looks up ids that exist in the page', () => {
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const wanted = new Set([...editor.matchAll(/\$\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]));
+  const missing = [...wanted].filter((id) => !ids.has(id));
+  assert.deepEqual(missing, []);
+  assert.match(html, /<script src="\/editor\.js"><\/script>/);
+});

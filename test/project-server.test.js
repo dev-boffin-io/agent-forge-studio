@@ -49,6 +49,17 @@ test('project API: create, edit, conflict, history, undo and SSE', async (t) => 
   assert.equal(created.body.project.revision, 1);
   assert.equal(created.body.project.tracks.length, 6);
 
+  const badMedia = await json(base + '/api/projects/demo/proxy', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ file: 'clips/nope.mp4' }),
+  });
+  assert.equal(badMedia.status, 404);
+  const escapedMedia = await json(base + '/api/projects/demo/thumbs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ file: '../outside.mp4' }),
+  });
+  assert.equal(escapedMedia.status, 400);
+
   const imported = await json(base + '/api/projects/demo/assets/import', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ source: 'clips/a.mp4', as: 'intro.mp4' }),
