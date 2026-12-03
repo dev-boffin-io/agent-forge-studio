@@ -113,6 +113,29 @@ function sendJson(res, status, body, extraHeaders = {}) {
   res.end(data);
 }
 
+function projectWorkerPayload(view) {
+  // The render worker may run from a different cwd; give it absolute source paths but keep the
+  // revisioned project document unchanged for the UI.
+  const copy = JSON.parse(JSON.stringify(view));
+  const abs = (value) => {
+    if (!value) return value;
+    try { return ws.safeResolve(value); } catch { return value; }
+  };
+  for (const clip of copy.clips || []) {
+    if (clip.file) clip.file = abs(clip.file);
+    if (clip.effects && typeof clip.effects === 'object') {
+      for (const key of ['file', 'lut', 'fontFile', 'overlayFile', 'maskFile']) {
+        if (clip.effects[key]) clip.effects[key] = abs(clip.effects[key]);
+      }
+    }
+    if (clip.transition && typeof clip.transition === 'object' && clip.transition.file) {
+      clip.transition.file = abs(clip.transition.file);
+    }
+  }
+  if (copy.settings && copy.settings.musicFile) copy.settings.musicFile = abs(copy.settings.musicFile);
+  return copy;
+}
+
 function readBody(req, limit = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -610,6 +633,88 @@ async function handleApi(req, res, url) {
           ? project.acceptSuggestion(id, seg[4], { author: b.author || 'user' })
           : project.rejectSuggestion(id, seg[4], { author: b.author || 'user' });
         return sendJson(res, 200, { project: view });
+      }
+      if (seg.length === 4 && seg[3] === 'renders' && method === 'GET') {
+        const f = project.projectFiles(id);
+        fs.mkdirSync(f.renders, { recursive: true });
+        const files = [];
+        for (const entry of fs.readdirSync(f.renders, { withFileTypes: true })) {
+          if (!entry.isFile() || !/\.mp4$/i.test(entry.name)) continue;
+          const full = path.join(f.renders, entry.name);
+          const st = fs.statSync(full);
+          const rel = ws.rel(full);
+          files.push({
+            name: entry.name, file: rel, size: st.size, mtime: st.mtimeMs,
+            url: '/api/projects/' + encodeURIComponent(id) + '/renders/' + encodeURIComponent(entry.name),
+            download: '/api/download?path=' + encodeURIComponent(rel),
+          });
+        }
+        files.sort((a, b) => b.mtime - a.mtime);
+        return sendJson(res, 200, { renders: files });
+      }
+      if (seg.length === 5 && seg[3] === 'renders' && (method === 'GET' || method === 'HEAD')) {
+        const name = String(seg[4] || '');
+        if (path.basename(name) !== name || !/\.mp4$/i.test(name)) return sendJson(res, 400, { error: 'invalid render name' });
+        const full = path.join(project.projectFiles(id).renders, name);
+        const st = fs.existsSync(full) ? fs.statSync(full) : null;
+        if (!st || !st.isFile()) return sendJson(res, 404, { error: 'render not found' });
+        return serveFile(req, res, full, st, { filename: name, contentType: 'video/mp4', inline: true });
+      }
+      if (seg.length === 4 && seg[3] === 'render' && method === 'POST') {
+        const b = await readBody(req);
+        let view;
+        try { view = project.openProject(id); } catch (e) {
+          if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code });
+          throw e;
+        }
+        if (!view.clips || !view.clips.length) return sendJson(res, 400, { error: 'add at least one clip before rendering' });
+        const f = project.projectFiles(id);
+        fs.mkdirSync(f.renders, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '');
+        const name = `export-r${view.revision}-${stamp}-${crypto.randomBytes(3).toString('hex')}.mp4`;
+        const outAbs = path.join(f.renders, name);
+        const resolution = Math.max(144, Math.min(2160, Math.trunc(Number(b.resolution) || Number(view.settings.resolution) || 720)));
+        const platform = require('./lib/platform-tools');
+        try {
+          const started = await platform.workerRequest(cfg.loadConfig(), 'render', '/project/jobs', {
+            method: 'POST',
+            payload: { project: projectWorkerPayload(view), out: outAbs, resolution },
+            timeoutMs: 30000,
+          });
+          if (!started || !started.jobId) throw new Error('render worker returned no jobId');
+          return sendJson(res, 202, {
+            jobId: started.jobId, file: ws.rel(outAbs), out: outAbs,
+            name, resolution, revision: view.revision, status: started.status || 'queued',
+          });
+        } catch (e) {
+          return sendJson(res, 502, { error: `render worker unavailable: ${e.message}` });
+        }
+      }
+      if (seg.length === 5 && seg[3] === 'render' && method === 'GET') {
+        const jobId = String(seg[4] || '');
+        if (!/^[A-Za-z0-9_-]+$/.test(jobId)) return sendJson(res, 400, { error: 'invalid job id' });
+        const platform = require('./lib/platform-tools');
+        try {
+          const job = await platform.workerJobStatus(cfg.loadConfig(), 'render', jobId);
+          let file = null;
+          const video = job && job.result && job.result.video;
+          if (video) { try { file = ws.rel(video); } catch { /* outside the workspace */ } }
+          const name = file ? path.basename(file) : null;
+          return sendJson(res, 200, {
+            ...job, file, name,
+            url: name ? '/api/projects/' + encodeURIComponent(id) + '/renders/' + encodeURIComponent(name) : null,
+            download: file ? '/api/download?path=' + encodeURIComponent(file) : null,
+          });
+        } catch (e) {
+          return sendJson(res, 502, { error: `render worker unavailable: ${e.message}` });
+        }
+      }
+      if (seg.length === 6 && seg[3] === 'render' && seg[5] === 'cancel' && method === 'POST') {
+        const jobId = String(seg[4] || '');
+        if (!/^[A-Za-z0-9_-]+$/.test(jobId)) return sendJson(res, 400, { error: 'invalid job id' });
+        const platform = require('./lib/platform-tools');
+        try { return sendJson(res, 200, await platform.workerJobCancel(cfg.loadConfig(), 'render', jobId)); }
+        catch (e) { return sendJson(res, 502, { error: `render worker unavailable: ${e.message}` }); }
       }
       if (seg.length === 4 && seg[3] === 'history' && method === 'GET') {
         return sendJson(res, 200, { history: project.history(id, { limit: Number(url.searchParams.get('limit')) || 200 }) });

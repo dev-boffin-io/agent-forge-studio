@@ -11,6 +11,9 @@ Endpoints:
                                 "music", "musicDucked", "originalAudioMuted": true, "stub": false}
     POST /plan      -> {"shots": [...], "audio": "<mp3>"} -> {"cuts": [{id,file,start,dur,loop,frames,srcDuration}],
                         "total", "fps", "warnings", ...} — the automatic timeline WITHOUT encoding it
+    POST /project   -> {"project": <editor snapshot>, "resolution": 720} -> layered editor timeline rendered
+                       to MP4 with ffmpeg. POST /project/jobs starts it as a background job; poll/cancel
+                       with /jobs/{id} and /jobs/{id}/cancel.
     GET  /frame     -> ?path=<clip>&at=<seconds>&w=<px> -> a JPEG thumbnail from that point
     POST /jobs      -> same body as /render; also accepts "cuts": [{file,start,dur}] to render an edited
                        timeline instead of the automatic plan. GET /jobs/{id} reports
@@ -87,6 +90,12 @@ class RenderReq(BaseModel):
     # Legacy fields kept so the old contract still validates.
     script: str | None = None
     captions: str | None = None
+
+
+class ProjectReq(BaseModel):
+    project: dict
+    out: str | None = None
+    resolution: int | None = None   # shorter edge in px (default: the project setting)
 
 
 class ThumbReq(BaseModel):
@@ -207,6 +216,16 @@ def _render_job(req: RenderReq, update) -> dict:
     except core.RenderError as e:
         raise jobs.JobError(str(e), e.status) from e
     return result
+
+
+def _project_job(req: ProjectReq, update) -> dict:
+    try:
+        return core.render_project(
+            req.project, _render_out(req), short_side=req.resolution,
+            on_progress=update, cancel=getattr(update, "cancelled", None),
+        )
+    except core.RenderError as e:
+        raise jobs.JobError(str(e), e.status) from e
 
 
 @app.post("/proxy")
@@ -339,6 +358,22 @@ def render_job_cancel(job_id: str) -> dict:
     if not job:
         raise HTTPException(status_code=404, detail="unknown render job")
     return job
+
+
+@app.post("/project/jobs", status_code=202)
+def start_project_render(req: ProjectReq) -> dict:
+    return _JOBS.start(lambda update: _project_job(req, update), "project")
+
+
+@app.post("/project")
+def project_render(req: ProjectReq) -> dict:
+    started = _JOBS.start(lambda update: _project_job(req, update), "project")
+    job = _JOBS.wait(started["jobId"], _SYNC_WAIT)
+    if not job:
+        raise HTTPException(status_code=404, detail="render job disappeared")
+    if job["status"] == "failed":
+        raise HTTPException(status_code=job.get("statusCode") or 500, detail=job["error"] or "render failed")
+    return job["result"]
 
 
 @app.post("/render")

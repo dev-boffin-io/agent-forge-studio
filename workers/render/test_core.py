@@ -85,6 +85,28 @@ class PureTests(unittest.TestCase):
         self.assertLess(share["a"], share["c"])                    # weights still apply
         self.assertGreater(share["b"], 0)                          # and b is not dropped
 
+    def test_project_layout_uses_project_settings_and_track_order(self):
+        project = {
+            "settings": {"fps": 24, "aspect": "portrait", "resolution": 360},
+            "tracks": [
+                {"id": "v", "type": "video", "volume": 1},
+                {"id": "t", "type": "text", "volume": 1},
+                {"id": "a", "type": "voice", "volume": 1},
+            ],
+            "clips": [
+                {"id": "c1", "trackId": "v", "type": "video", "start": 0, "in": 0, "out": 2, "speed": 1, "file": __file__},
+                {"id": "c2", "trackId": "t", "type": "text", "start": 1, "in": 0, "out": 2, "speed": 1, "text": "hello"},
+                {"id": "c3", "trackId": "a", "type": "voice", "start": 0.5, "in": 0, "out": 1, "speed": 1, "file": __file__},
+            ],
+        }
+        layout = core.project_layout(project, 240)
+        self.assertEqual((layout["width"], layout["height"]), (240, 426))
+        self.assertEqual(layout["fps"], 24)
+        self.assertAlmostEqual(layout["duration"], 3.0, places=3)
+        self.assertEqual([c["type"] for c in layout["clips"]], ["video", "text", "voice"])
+        with self.assertRaises(core.RenderError):
+            core.project_layout({"settings": {}, "tracks": [], "clips": []})
+
     def test_weighted_cuts_follow_segment_length(self):
         clips = [{"file": f, "duration": 600, "want": 60} for f in "abc"]
         cuts = core.plan_segments(clips, 180.0, seg=6)
@@ -204,6 +226,34 @@ class RenderTests(unittest.TestCase):
     def test_no_clips_is_an_error(self):
         with self.assertRaises(core.RenderError):
             core.render([{"file": "/nope.mp4"}], None, self.tmp / "x.mp4")
+
+    def test_project_render_composites_layers_and_mixes_voice(self):
+        project = {
+            "settings": {"fps": 30, "aspect": "16:9", "resolution": 240, "sampleRate": 44100, "channels": 2},
+            "tracks": [
+                {"id": "video", "type": "video", "volume": 1},
+                {"id": "overlay", "type": "overlay", "volume": 1},
+                {"id": "text", "type": "text", "volume": 1},
+                {"id": "voice", "type": "voice", "volume": 1},
+            ],
+            "clips": [
+                {"id": "c1", "trackId": "video", "type": "video", "start": 0, "in": 0, "out": 3, "speed": 1, "file": str(self.land)},
+                {"id": "c2", "trackId": "overlay", "type": "overlay", "start": 1, "in": 0, "out": 2, "speed": 1, "file": str(self.land)},
+                {"id": "c3", "trackId": "text", "type": "text", "start": 0.5, "in": 0, "out": 2, "speed": 1, "text": "project render", "effects": {"fontSize": 32, "color": "#ffffff", "bg": "rgba(0,0,0,.5)"}},
+                {"id": "c4", "trackId": "voice", "type": "voice", "start": 0, "in": 0, "out": 3, "speed": 1, "file": str(self.audio)},
+            ],
+        }
+        out = self.tmp / "project.mp4"
+        res = core.render_project(project, out)
+        info = core.probe(out)
+        self.assertEqual((info["width"], info["height"]), (426, 240))
+        self.assertAlmostEqual(info["duration"], 3.0, delta=0.2)
+        self.assertGreaterEqual(res["chunks"], 3)
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                            "stream=codec_name", "-of", "json", str(out)], capture_output=True, text=True)
+        self.assertEqual(json.loads(p.stdout)["streams"][0]["codec_name"], "aac")
+        with self.assertRaises(core.RenderError):
+            core.render_project({"settings": {}, "tracks": [], "clips": []}, self.tmp / "none.mp4")
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe unavailable or unusable")

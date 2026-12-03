@@ -708,3 +708,20 @@ body.jobs-running .tree-dl[data-build] { opacity: .3; pointer-events: none; }   
   .ed-field { grid-template-columns: 70px minmax(0,1fr); }
 }
 .editor-view [hidden] { display: none !important; }
+
+/* Render/export panel */
+.ed-render-box { border: 1px solid var(--border); border-radius: 8px; padding: 9px; margin-bottom: 10px; background: var(--bg-3); }
+.ed-render-box .ed-field { margin-bottom: 8px; }
+.ed-render-box .btn { width: 100%; }
+.ed-render-box .ed-chat-note { color: var(--muted); font-size: 11.5px; line-height: 1.5; margin: 8px 0 0; }
+.ed-exports { display: flex; flex-direction: column; gap: 10px; }
+.ed-export-job, .ed-export { border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--bg-3); }
+.ed-export-job { margin-bottom: 10px; }
+.ed-export-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+.ed-export-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-export-head span { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.ed-export-meta { color: var(--muted); font-size: 10.5px; margin: 3px 0 7px; }
+.ed-render-bar { height: 5px; border-radius: 99px; background: var(--bg-2); overflow: hidden; margin: 8px 0; }
+.ed-render-bar i { display: block; height: 100%; background: var(--accent); transition: width .25s linear; }
+.ed-export-video { width: 100%; max-height: 180px; border-radius: 6px; background: #000; margin-bottom: 7px; }
+.ed-export .btn { text-decoration: none; display: inline-block; }

@@ -36,3 +36,16 @@ test('editor UI: editor chat and ghost suggestions are wired', () => {
   assert.match(editor, /data-suggest-accept/);
   assert.match(editor, /\/api\/permission/);
 });
+
+test('editor UI: render/export controls and progress are wired', () => {
+  assert.match(html, /id="edRenderBtn"/);
+  assert.match(html, /id="edRenderStart"/);
+  assert.match(html, /id="edRenderRes"/);
+  assert.match(html, /data-edtab="renders"/);
+  assert.match(html, /id="edExportList"/);
+  assert.match(editor, /\/api\/projects\/.*\/render/);
+  assert.match(editor, /\/renders/);
+  assert.match(editor, /data-render-cancel/);
+  assert.match(editor, /function startRender/);
+  assert.match(editor, /function pollRender/);
+});

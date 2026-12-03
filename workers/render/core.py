@@ -758,6 +758,364 @@ def normalize_cuts(raw: list[dict], total: float | None) -> tuple[list[dict], li
     return cuts, warnings, src
 
 
+# ---------------------------------------------------------------------------------------------
+# Editor project renderer: layered timeline -> one MP4, chunked by clip boundaries
+# ---------------------------------------------------------------------------------------------
+
+_VISUAL = {"video", "overlay", "text", "captions"}
+_AUDIO = {"voice", "music"}
+_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+_TEXT_COLORS = re.compile(r"^#[0-9a-fA-F]{6}$")
+_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/system/fonts/Roboto-Bold.ttf",
+)
+
+
+def _number(value, default: float = 0.0) -> float:
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _ff_path(path: str | Path) -> str:
+    return str(path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+
+def _ff_color(value, fallback: str = "0x00000000") -> str:
+    raw = str(value or "").strip()
+    if _TEXT_COLORS.match(raw):
+        return "0x" + raw[1:].upper() + "FF"
+    m = re.match(r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$", raw, re.I)
+    if m:
+        r, g, b = (max(0, min(255, int(m.group(i)))) for i in (1, 2, 3))
+        a = max(0.0, min(1.0, _number(m.group(4), 1.0))) if m.group(4) is not None else 1.0
+        return f"0x{r:02X}{g:02X}{b:02X}{round(a * 255):02X}"
+    return fallback
+
+
+def _font_file() -> str | None:
+    for font in _FONT_CANDIDATES:
+        if Path(font).is_file():
+            return font
+    return None
+
+
+def _atempo(speed: float) -> str:
+    speed = max(0.1, min(8.0, speed))
+    parts = []
+    while speed > 2.0:
+        parts.append("atempo=2.0")
+        speed /= 2.0
+    while speed < 0.5:
+        parts.append("atempo=0.5")
+        speed /= 0.5
+    if abs(speed - 1.0) > 1e-6:
+        parts.append(f"atempo={speed:.6f}")
+    return ",".join(parts)
+
+
+def project_layout(project: dict, short_side: int | None = None) -> dict:
+    """Validate a project snapshot and return the frame size, track order and clip list used to render."""
+    if not isinstance(project, dict):
+        raise RenderError("project must be an object", 400)
+    settings = project.get("settings") if isinstance(project.get("settings"), dict) else {}
+    aspect = parse_aspect(settings.get("aspect"))
+    short = int(short_side or settings.get("resolution") or 1080)
+    w, h = target_size(aspect, short)
+    fps = max(1, min(120, int(_number(settings.get("fps"), FPS))))
+    tracks = {}
+    order = {}
+    for i, tr in enumerate(project.get("tracks") or []):
+        if isinstance(tr, dict) and tr.get("id") is not None:
+            tracks[str(tr["id"])] = tr
+            order[str(tr["id"])] = i
+    clips, warnings = [], []
+    for raw in project.get("clips") or []:
+        if not isinstance(raw, dict):
+            continue
+        track = tracks.get(str(raw.get("trackId")))
+        kind = str((track or {}).get("type") or raw.get("type") or "")
+        if kind not in _VISUAL and kind not in _AUDIO:
+            continue
+        start = max(0.0, _number(raw.get("start")))
+        src_in = max(0.0, _number(raw.get("in")))
+        src_out = _number(raw.get("out"))
+        speed = max(0.1, min(8.0, _number(raw.get("speed"), 1.0)))
+        dur = (src_out - src_in) / speed
+        if dur <= 0:
+            warnings.append(f"clip {raw.get('id')} has no duration, left out")
+            continue
+        text = str(raw.get("text") or "")
+        file = raw.get("file")
+        if kind in _VISUAL and kind != "text" and not file:
+            warnings.append(f"clip {raw.get('id')} has no file, left out")
+            continue
+        if kind == "captions" and not text:
+            warnings.append(f"captions clip {raw.get('id')} has no inline text, left out")
+            continue
+        if kind == "text" and not text.strip():
+            warnings.append(f"text clip {raw.get('id')} is empty, left out")
+            continue
+        if file and not Path(str(file)).is_file():
+            warnings.append(f"clip file not found, left out: {Path(str(file)).name}")
+            continue
+        clip = {
+            **raw, "type": kind, "start": start, "in": src_in, "out": src_out,
+            "speed": speed, "duration": dur, "end": start + dur,
+            "volume": max(0.0, min(2.0, _number(raw.get("volume"), 1.0))),
+            "trackVolume": max(0.0, min(2.0, _number((track or {}).get("volume"), 1.0))),
+            "muted": bool((track or {}).get("muted")), "hidden": bool((track or {}).get("hidden")),
+            "order": order.get(str(raw.get("trackId")), len(order)),
+        }
+        clips.append(clip)
+    end = max((c["end"] for c in clips), default=0.0)
+    if end <= 0:
+        raise RenderError("the project has no playable clips", 400)
+    return {
+        "width": w, "height": h, "aspect": aspect, "fps": fps,
+        "duration": round(end, 6), "clips": clips, "warnings": warnings,
+        "settings": settings,
+    }
+
+
+def _chunk_frames(layout: dict, max_seconds: float = 5.0) -> list[tuple[int, int]]:
+    fps = layout["fps"]
+    total = max(1, round(layout["duration"] * fps))
+    points = {0, total}
+    for clip in layout["clips"]:
+        points.add(max(0, min(total, round(clip["start"] * fps))))
+        points.add(max(0, min(total, round(clip["end"] * fps))))
+    points = sorted(points)
+    max_frames = max(1, round(max_seconds * fps))
+    out = []
+    for a, b in zip(points, points[1:]):
+        while b - a > max_frames:
+            out.append((a, a + max_frames))
+            a += max_frames
+        if b > a:
+            out.append((a, b))
+    return out
+
+
+def _project_visual_filter(idx: int, clip: dict, layout: dict, dur: float, offset: float) -> str:
+    w, h, fps = layout["width"], layout["height"], layout["fps"]
+    fx = clip.get("effects") if isinstance(clip.get("effects"), dict) else {}
+    kind = clip["type"]
+    if kind == "text":
+        text = str(clip.get("text") or "").replace("\r\n", "\n").strip()
+        text_path = Path(layout["_tmp"]) / f"text-{idx}.txt"
+        text_path.write_text(text, encoding="utf-8")
+        pw = max(16, _number(layout["settings"].get("width"), 1920))
+        ph = max(16, _number(layout["settings"].get("height"), 1080))
+        scale = w / pw
+        size = max(8, min(400, int(round(_number(fx.get("fontSize"), round(ph / 13)) * scale))))
+        align = fx.get("align") if fx.get("align") in ("left", "right") else "center"
+        xval = fx.get("x")
+        if xval is None:
+            xexpr = "w*0.5-text_w/2"
+        elif align == "left":
+            xexpr = f"{_number(xval) * scale:.3f}"
+        elif align == "right":
+            xexpr = f"{_number(xval) * scale:.3f}-text_w"
+        else:
+            xexpr = f"{_number(xval) * scale:.3f}-text_w/2"
+        yexpr = f"{_number(fx.get('y'), ph * 0.84) * scale:.3f}-text_h/2"
+        color = "0x" + str(fx.get("color") or "#ffffff")[1:].upper() if _TEXT_COLORS.match(str(fx.get("color") or "")) else "0xFFFFFF"
+        opts = [
+            f"textfile='{_ff_path(text_path)}'", "expansion=none", f"fontsize={size}",
+            f"fontcolor={color}", f"x='{xexpr}'", f"y='{yexpr}'",
+            "shadowcolor=0x000000AA", "shadowx=2", "shadowy=2", "fix_bounds=true",
+        ]
+        font = fx.get("fontFile") if fx.get("fontFile") and Path(str(fx.get("fontFile"))).is_file() else _font_file()
+        if font:
+            opts.append(f"fontfile='{_ff_path(font)}'")
+        if fx.get("bg") != "":
+            bg = _ff_color(fx.get("bg") or "rgba(0,0,0,0.45)", "0x00000073")
+            opts += ["box=1", f"boxcolor={bg}", f"boxborderw={max(2, round(size * 0.18))}"]
+        return f"[{idx}:v]format=rgba,drawtext={':'.join(opts)}[v{idx}]"
+
+    chain = []
+    is_image = Path(str(clip.get("file") or "")).suffix.lower() in _IMAGE_EXT
+    if kind in ("video", "overlay", "captions") and clip.get("file") and not is_image:
+        chain.append(f"setpts=(PTS-STARTPTS)/{clip['speed']:.6f}")
+    chain += [f"fps={fps}",
+              f"scale={w}:{h}:force_original_aspect_ratio=increase",
+              f"crop={w}:{h}", "setsar=1",
+              f"tpad=stop_mode=clone:stop_duration={dur + 0.5:.6f}",
+              f"trim=duration={dur:.6f}", "setpts=PTS-STARTPTS", "format=rgba"]
+    opacity = fx.get("opacity")
+    if opacity is not None:
+        chain.append(f"colorchannelmixer=aa={max(0.0, min(1.0, _number(opacity, 1.0))):.4f}")
+    trans = clip.get("transition")
+    trans_dur = 0.0
+    if isinstance(trans, dict):
+        trans_type = str(trans.get("type") or "")
+        trans_dur = max(0.0, min(30.0, _number(trans.get("duration"), 0.0)))
+    else:
+        trans_type, trans_dur = str(trans or ""), 0.0
+    if trans_type and trans_dur > 0 and offset < 1.0 / max(1, fps):
+        chain.append(f"fade=t=in:st=0:d={min(trans_dur, dur):.3f}:alpha=1")
+    return f"[{idx}:v]" + ",".join(chain) + f"[v{idx}]"
+
+
+def _render_project_chunk(layout: dict, start_frame: int, end_frame: int, out: Path, cancel=None) -> None:
+    fps = layout["fps"]
+    w, h = layout["width"], layout["height"]
+    start, end = start_frame / fps, end_frame / fps
+    dur = end - start
+    frames = end_frame - start_frame
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+           "-i", f"color=c=black:s={w}x{h}:r={fps}:d={dur:.6f}"]
+    filters = ["[0:v]format=yuv420p[base]"]
+    base = "base"
+    visual = [c for c in layout["clips"]
+              if c["type"] in _VISUAL and c["start"] < end - 1e-6 and c["end"] > start + 1e-6]
+    visual.sort(key=lambda c: (c["order"], c["start"], c.get("id") or ""))
+    idx = 1
+    for clip in visual:
+        if clip.get("hidden"):
+            continue
+        offset = max(0.0, start - clip["start"])
+        if clip["type"] == "text":
+            cmd += ["-f", "lavfi", "-i", f"color=c=black@0.0:s={w}x{h}:r={fps}:d={dur:.6f}"]
+        elif Path(str(clip.get("file") or "")).suffix.lower() in _IMAGE_EXT:
+            cmd += ["-loop", "1", "-t", f"{dur + 0.1:.6f}", "-i", str(clip["file"])]
+        else:
+            seek = clip["in"] + offset * clip["speed"]
+            take = dur * clip["speed"] + 0.2
+            cmd += ["-ss", f"{seek:.6f}", "-t", f"{take:.6f}", "-i", str(clip["file"])]
+        filters.append(_project_visual_filter(idx, clip, layout, dur, offset))
+        filters.append(f"[{base}][v{idx}]overlay=0:0:format=auto:eof_action=pass:repeatlast=0[{base}{idx}]")
+        base = f"{base}{idx}"
+        idx += 1
+    filters.append(f"[{base}]format=yuv420p[vout]")
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[vout]", "-frames:v", str(frames),
+            "-an", "-c:v", "libx264", "-preset", PRESET, "-crf", CRF,
+            "-pix_fmt", "yuv420p", "-r", str(fps), str(out)]
+    _run(cmd, f"encoding project chunk {start_frame}-{end_frame}", cancel=cancel)
+
+
+def _render_project_audio(layout: dict, out: Path, cancel=None) -> list[str]:
+    settings = layout["settings"]
+    total = layout["duration"]
+    fps = layout["fps"]
+    sr = max(8000, min(192000, int(_number(settings.get("sampleRate"), 48000))))
+    channels = 2 if int(_number(settings.get("channels"), 2)) != 1 else 1
+    cmd = ["ffmpeg", "-y", "-v", "error"]
+    filters, labels, warnings = [], [], []
+    idx = 0
+    for clip in layout["clips"]:
+        if clip["type"] not in _AUDIO or clip["muted"] or not clip.get("file"):
+            continue
+        if not Path(str(clip["file"])).is_file():
+            continue
+        take = clip["duration"] * clip["speed"] + 0.1
+        cmd += ["-ss", f"{clip['in']:.6f}", "-t", f"{take:.6f}", "-i", str(clip["file"])]
+        chain = [f"atrim=0:{take:.6f}", "asetpts=PTS-STARTPTS"]
+        if abs(clip["speed"] - 1.0) > 1e-6:
+            chain.append(_atempo(clip["speed"]))
+        chain += [f"apad=pad_dur={clip['duration']:.6f}", f"atrim=0:{clip['duration']:.6f}",
+                  f"volume={clip['volume'] * clip['trackVolume']:.4f}"]
+        delay = max(0, round(clip["start"] * 1000))
+        chain.append(f"adelay={delay}|{delay}")
+        labels.append(f"a{idx}")
+        filters.append(f"[{idx}:a]" + ",".join(chain) + f"[a{idx}]")
+        idx += 1
+    music = settings.get("musicFile")
+    if music:
+        if Path(str(music)).is_file():
+            cmd += ["-stream_loop", "-1", "-t", f"{total + 0.1:.6f}", "-i", str(music)]
+            fade = min(2.0, max(0.0, total / 4))
+            filters.append(f"[{idx}:a]volume=0.15,afade=t=in:st=0:d={fade:.3f},"
+                           f"afade=t=out:st={max(0.0, total - fade):.3f}:d={fade:.3f}[a{idx}]")
+            labels.append(f"a{idx}")
+            idx += 1
+        else:
+            warnings.append(f"music file not found, left out: {Path(str(music)).name}")
+    if not labels:
+        cmd += ["-f", "lavfi", "-i", f"anullsrc=r={sr}:cl={'mono' if channels == 1 else 'stereo'}"]
+        filters.append(f"[0:a]atrim=0:{total:.6f},asetpts=PTS-STARTPTS[aout]")
+    elif len(labels) == 1:
+        filters.append(f"[{labels[0]}]apad=whole_dur={total:.6f},atrim=0:{total:.6f}[aout]")
+    else:
+        mix = "".join(f"[{label}]" for label in labels)
+        filters.append(f"{mix}amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0,"
+                       f"alimiter=limit=0.95,apad=whole_dur={total:.6f},atrim=0:{total:.6f}[aout]")
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-vn",
+            "-c:a", "pcm_s16le", "-ar", str(sr), "-ac", str(channels), str(out)]
+    _run(cmd, "mixing project audio", cancel=cancel)
+    return warnings
+
+
+def render_project(project: dict, out: str | Path, short_side: int | None = None,
+                   on_progress=None, cancel=None) -> dict:
+    """Render an editor project snapshot (layered tracks) to a single MP4."""
+    def report(value, stage, detail=""):
+        if on_progress:
+            on_progress(value, stage, detail)
+
+    def check():
+        if cancel and cancel():
+            raise RenderError("cancelled", 499)
+
+    report(0.02, "validating", "reading project timeline")
+    layout = project_layout(project, short_side)
+    check()
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.mp4'}")
+    warnings = list(layout["warnings"])
+    try:
+        with tempfile.TemporaryDirectory(prefix="ytforge-project-") as tmp:
+            tmpd = Path(tmp)
+            layout["_tmp"] = str(tmpd)
+            chunks = _chunk_frames(layout)
+            parts = []
+            for i, (a, b) in enumerate(chunks):
+                check()
+                report(0.08 + 0.68 * i / max(1, len(chunks)), "encoding",
+                       f"chunk {i + 1}/{len(chunks)} · {b - a} frames")
+                path = tmpd / f"chunk-{i:04d}.mp4"
+                _render_project_chunk(layout, a, b, path, cancel=cancel)
+                parts.append(path)
+            check()
+            report(0.78, "joining", f"{len(parts)} chunks")
+            listing = tmpd / "chunks.txt"
+            listing.write_text("".join(
+                f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for p in parts))
+            video = tmpd / "video.mp4"
+            _run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
+                  "-i", str(listing), "-c", "copy", str(video)], "joining project chunks", cancel=cancel)
+            check()
+            report(0.84, "audio", "mixing project tracks")
+            audio = tmpd / "audio.wav"
+            warnings += _render_project_audio(layout, audio, cancel=cancel)
+            check()
+            report(0.94, "finalising", "muxing video and audio")
+            _run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(audio),
+                  "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+                  "-b:a", "192k", "-t", f"{layout['duration']:.6f}", "-movflags", "+faststart",
+                  str(part)], "finalising project render", cancel=cancel)
+        if not part.exists() or part.stat().st_size == 0:
+            raise RenderError("render produced no file")
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    final = probe(out) or {}
+    report(1.0, "done", str(out))
+    return {
+        "video": str(out), "duration": round(final.get("duration") or layout["duration"], 3),
+        "aspect": layout["aspect"], "width": layout["width"], "height": layout["height"],
+        "fps": layout["fps"], "chunks": len(_chunk_frames(layout)),
+        "warnings": warnings, "originalAudioMuted": True, "stub": False,
+    }
+
+
 def render(shots: list[dict], audio: str | None, out: str | Path,
            aspect: str | None = None, short_side: int | None = None,
            music: str | None = None, music_volume: float = 0.12,

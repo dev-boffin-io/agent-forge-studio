@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const http = require('node:http');
 const { setup } = require('./helpers');
 
 const ctx = setup();
@@ -196,4 +197,85 @@ test('project API: ghost suggestions and project-scoped sessions', async (t) => 
     body: JSON.stringify({ text: 'hello', projectId: 'no-such-project' }),
   });
   assert.equal(badChat.status, 404);
+});
+
+
+test('project API: render jobs start, report progress and list exports', async (t) => {
+  fs.mkdirSync(path.join(ctx.dir, 'clips'), { recursive: true });
+  fs.writeFileSync(path.join(ctx.dir, 'clips', 'render.mp4'), 'video');
+  let seen = null;
+  const fake = http.createServer((req, res) => {
+    const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method === 'POST' && req.url === '/project/jobs') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        seen = JSON.parse(raw);
+        fs.writeFileSync(seen.out, 'fake mp4');
+        send(202, { jobId: 'job1', status: 'queued', progress: 0 });
+      });
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/jobs/job1') {
+      return send(200, { jobId: 'job1', status: 'succeeded', progress: 1, stage: 'done', detail: 'ok', result: { video: seen.out, duration: 2 } });
+    }
+    if (req.method === 'POST' && req.url === '/jobs/job1/cancel') {
+      return send(200, { jobId: 'job1', status: 'failed', error: 'cancelled' });
+    }
+    return send(404, { detail: 'not found' });
+  });
+  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  t.after(() => fake.close());
+  const workerUrl = `http://127.0.0.1:${fake.address().port}`;
+  fs.writeFileSync(path.join(ctx.home, 'config.json'), JSON.stringify({ workers: { render: workerUrl } }));
+
+  const { child, port } = await startServer();
+  t.after(() => child.kill('SIGKILL'));
+  const base = `http://127.0.0.1:${port}`;
+
+  const created = await json(base + '/api/projects', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'render-demo', name: 'Render demo' }),
+  });
+  assert.equal(created.status, 201);
+
+  const empty = await json(base + '/api/projects/render-demo/render', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolution: 360 }),
+  });
+  assert.equal(empty.status, 400);
+
+  const edited = await json(base + '/api/projects/render-demo/ops', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ baseRevision: 1, ops: [{ op: 'add_clip', trackId: 'video', file: 'clips/render.mp4', start: 0, in: 0, out: 2 }] }),
+  });
+  assert.equal(edited.status, 200);
+
+  const started = await json(base + '/api/projects/render-demo/render', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolution: 360 }),
+  });
+  assert.equal(started.status, 202);
+  assert.equal(started.body.jobId, 'job1');
+  assert.equal(started.body.resolution, 360);
+  assert.match(started.body.file, /^projects\/render-demo\/renders\/export-r2-/);
+  assert.ok(seen.project.clips[0].file.startsWith(ctx.dir));
+  assert.equal(seen.project.clips[0].file, path.join(ctx.dir, 'clips', 'render.mp4'));
+
+  const status = await json(base + '/api/projects/render-demo/render/job1');
+  assert.equal(status.status, 200);
+  assert.equal(status.body.status, 'succeeded');
+  assert.equal(status.body.file, started.body.file);
+  assert.equal(status.body.name, started.body.name);
+
+  const list = await json(base + '/api/projects/render-demo/renders');
+  assert.equal(list.body.renders.length, 1);
+  assert.equal(list.body.renders[0].name, started.body.name);
+  const served = await fetch(base + '/api/projects/render-demo/renders/' + encodeURIComponent(started.body.name));
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get('content-type'), 'video/mp4');
+  assert.equal(await served.text(), 'fake mp4');
+  const badName = await json(base + '/api/projects/render-demo/renders/..%2Fescape.mp4');
+  assert.ok([400, 404].includes(badName.status));
+  const cancelled = await json(base + '/api/projects/render-demo/render/job1/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.status, 'failed');
 });

@@ -24,6 +24,7 @@
     imgCache: new Map(), audio: new Map(), videoKey: '', videoClipId: null,
     raf: 0, lastTick: 0, propsSig: '', loaded: false, loadingProject: false,
     chatSession: null, chatMessages: [], chatStreaming: false, chatRenderQueued: false,
+    renders: [], renderJob: null, renderJobState: null, renderTimer: 0,
   };
 
   function edStatus(text, cls = '') {
@@ -136,6 +137,10 @@
       S.currentTime = clamp(S.currentTime, 0, projectDuration());
       S.videoKey = '';
       S.videoClipId = null;
+      stopRenderPoll();
+      S.renderJob = null;
+      S.renderJobState = null;
+      S.renders = [];
       S.proxyCache.clear();
       S.pendingProxy.clear();
       for (const a of S.audio.values()) { try { a.el.pause(); } catch { /* ignore */ } }
@@ -145,6 +150,7 @@
       renderProjectPicker();
       loadEditorChat().catch(() => {});
       await loadAssets();
+      loadRenders().catch(() => {});
       activity(`opened ${S.project.name}`, 'ok');
       edStatus('ready', 'ok');
     } catch (e) {
@@ -216,6 +222,11 @@
     S.chatSession = null;
     S.chatMessages = [];
     S.chatStreaming = false;
+    stopRenderPoll();
+    S.renderJob = null;
+    S.renderJobState = null;
+    S.renders = [];
+    setRenderStatus('');
     chatHint('Open a project to chat with the editor agent.');
     renderAll();
     renderChat();
@@ -405,6 +416,7 @@
     renderProps();
     renderHistory();
     renderActivity();
+    renderRenders();
   }
 
   function renderPreviewState() {
@@ -1301,6 +1313,155 @@
     }
   }
 
+  /* ---------------- render/export ---------------- */
+
+  function setRenderStatus(text, cls = '') {
+    const el = $('edRenderStatus');
+    if (!el) return;
+    el.hidden = !text;
+    el.className = 'status' + (cls ? ' ' + cls : '');
+    el.textContent = text || '';
+  }
+
+  function renderJobLabel(job) {
+    if (!job) return '';
+    if (job.status === 'queued') return 'render queued…';
+    if (job.status === 'failed') return job.error || 'render failed';
+    if (job.status === 'succeeded') return 'render ready';
+    const pct = Math.round(Math.max(0, Math.min(100, Number(job.progress) || 0)) * 100);
+    const stage = job.stage ? String(job.stage) : 'rendering';
+    return `${stage} ${pct}%${job.detail ? ' · ' + job.detail : ''}`;
+  }
+
+  function stopRenderPoll() {
+    if (S.renderTimer) clearInterval(S.renderTimer);
+    S.renderTimer = 0;
+  }
+
+  function renderRenders() {
+    const box = $('edExportList');
+    if (!box) return;
+    const busy = !!S.renderJob;
+    for (const id of ['edRenderBtn', 'edRenderStart']) {
+      const btn = $(id);
+      if (btn) btn.disabled = busy || !S.project;
+    }
+    const job = S.renderJobState;
+    let html = '';
+    if (job) {
+      const pct = Math.round(Math.max(0, Math.min(1, Number(job.progress) || 0)) * 100);
+      html += `<div class="ed-export-job">
+        <div class="ed-export-head"><b>${esc(renderJobLabel(job))}</b><span>${job.progress == null ? '' : pct + '%'}</span></div>
+        <div class="ed-render-bar"><i style="width:${pct}%"></i></div>
+        <button class="btn small ghost" type="button" data-render-cancel="1">Cancel</button>
+      </div>`;
+    }
+    const renders = S.renders || [];
+    if (!renders.length) {
+      html += '<div class="ed-empty">No exports yet. Render a project to create an MP4.</div>';
+    } else {
+      html += renders.map((r) => `<div class="ed-export">
+        <video class="ed-export-video" src="${esc(r.url)}" controls preload="metadata"></video>
+        <div class="ed-export-head"><b>${esc(r.name)}</b><span>${esc(new Date(r.mtime).toLocaleString())}</span></div>
+        <div class="ed-export-meta">${esc(formatBytes(r.size))}</div>
+        <a class="btn small" href="${esc(r.download)}" download>Download</a>
+      </div>`).join('');
+    }
+    box.innerHTML = html;
+  }
+
+  async function loadRenders() {
+    if (!S.project) { S.renders = []; renderRenders(); return; }
+    try {
+      const data = await req('/api/projects/' + encodeURIComponent(S.project.id) + '/renders');
+      S.renders = data.renders || [];
+    } catch {
+      S.renders = [];
+    }
+    renderRenders();
+  }
+
+  async function pollRender() {
+    if (!S.renderJob || !S.project) return;
+    const projectId = S.project.id;
+    const jobId = S.renderJob;
+    try {
+      const job = await req('/api/projects/' + encodeURIComponent(projectId) + '/render/' + encodeURIComponent(jobId));
+      if (!S.renderJob || S.renderJob !== jobId) return;
+      S.renderJobState = job;
+      if (job.file) S.renderFile = job.file;
+      if (job.status === 'succeeded') {
+        S.renderJob = null;
+        S.renderJobState = null;
+        stopRenderPoll();
+        setRenderStatus('render ready', 'ok');
+        activity('render finished', 'ok');
+        renderRenders();
+        await loadRenders();
+        return;
+      }
+      if (job.status === 'failed') {
+        S.renderJob = null;
+        S.renderJobState = null;
+        stopRenderPoll();
+        setRenderStatus(job.error || 'render failed', 'err');
+        activity(job.error || 'render failed', 'err');
+        renderRenders();
+        return;
+      }
+      setRenderStatus(renderJobLabel(job), 'busy');
+      renderRenders();
+    } catch (e) {
+      stopRenderPoll();
+      S.renderJob = null;
+      S.renderJobState = null;
+      setRenderStatus(e.message, 'err');
+      activity(e.message, 'err');
+      renderRenders();
+    }
+  }
+
+  async function startRender() {
+    if (!S.project || S.renderJob) return;
+    if (!S.project.clips.length) { setRenderStatus('add a clip first', 'err'); return; }
+    const resolution = Number(($('edRenderRes') || {}).value) || 720;
+    try {
+      const data = await req('/api/projects/' + encodeURIComponent(S.project.id) + '/render', {
+        method: 'POST', body: JSON.stringify({ resolution }),
+      });
+      S.renderJob = data.jobId;
+      S.renderJobState = { status: data.status || 'queued', progress: 0, stage: 'queued' };
+      setRenderStatus('render queued…', 'busy');
+      activity(`render started · ${data.name || 'export'}`, 'ok');
+      renderRenders();
+      stopRenderPoll();
+      S.renderTimer = setInterval(() => { pollRender().catch(() => {}); }, 1000);
+      pollRender().catch(() => {});
+    } catch (e) {
+      setRenderStatus(e.message, 'err');
+      activity(e.message, 'err');
+    }
+  }
+
+  async function cancelRender() {
+    if (!S.renderJob || !S.project) return;
+    const projectId = S.project.id;
+    const jobId = S.renderJob;
+    try {
+      await req('/api/projects/' + encodeURIComponent(projectId) + '/render/' + encodeURIComponent(jobId) + '/cancel', {
+        method: 'POST', body: '{}',
+      });
+      if (S.renderJob === jobId) {
+        S.renderJobState = { ...(S.renderJobState || {}), status: 'running', detail: 'cancelling…' };
+        setRenderStatus('cancelling…', 'busy');
+        renderRenders();
+      }
+    } catch (e) {
+      setRenderStatus(e.message, 'err');
+      activity(e.message, 'err');
+    }
+  }
+
   /* ---------------- editor chat ---------------- */
 
   function chatHint(text, cls = '') {
@@ -1599,6 +1760,11 @@
     $('edAddTrackBtn').addEventListener('click', () => addTrack());
     $('edAddText').addEventListener('click', () => addText());
 
+    $('edRenderBtn').addEventListener('click', () => { startRender().catch(() => {}); });
+    $('edRenderStart').addEventListener('click', () => { startRender().catch(() => {}); });
+    $('edExportList').addEventListener('click', (e) => {
+      if (e.target.closest('[data-render-cancel]')) cancelRender().catch(() => {});
+    });
     $('edProps').addEventListener('change', (e) => onPropsChange(e).catch((err) => { activity(err.message, 'err'); edStatus(err.message, 'err'); }));
     $('edProps').addEventListener('click', (e) => onPropsClick(e).catch((err) => { activity(err.message, 'err'); edStatus(err.message, 'err'); }));
     $('edHistory').addEventListener('click', (e) => {
@@ -1610,11 +1776,12 @@
       const tab = b.dataset.edtab;
       S.tab = tab;
       document.querySelectorAll('.ed-tab').forEach((x) => x.classList.toggle('active', x === b));
-      for (const [id, name] of [['edProps', 'props'], ['edHistory', 'history'], ['edChat', 'chat'], ['edActivity', 'activity']]) {
+      for (const [id, name] of [['edProps', 'props'], ['edHistory', 'history'], ['edChat', 'chat'], ['edRenders', 'renders'], ['edActivity', 'activity']]) {
         const el = $(id);
         if (el) el.hidden = name !== tab;
       }
       if (tab === 'history') loadHistory().catch(() => {});
+      if (tab === 'renders') loadRenders().catch(() => {});
     }));
 
     $('edPreviewEmpty').addEventListener('click', newProject);

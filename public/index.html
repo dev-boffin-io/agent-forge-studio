@@ -138,6 +138,8 @@
       <div class="row ed-head-right">
         <span id="edMode" class="status" title="Agent editing mode">direct</span>
         <span id="edRev" class="status" title="Project revision">rev —</span>
+        <span id="edRenderStatus" class="status" hidden></span>
+        <button id="edRenderBtn" class="btn small primary" type="button" title="Render the project to an MP4">Render</button>
         <button id="edUndo" class="btn small ghost" type="button" title="Undo the last project edit">Undo</button>
         <button id="edRedo" class="btn small ghost" type="button" title="Redo">Redo</button>
       </div>
@@ -225,6 +227,7 @@
           <button class="ed-tab active" type="button" data-edtab="props">Properties</button>
           <button class="ed-tab" type="button" data-edtab="history">History</button>
           <button class="ed-tab" type="button" data-edtab="chat">Editor Chat</button>
+          <button class="ed-tab" type="button" data-edtab="renders">Exports</button>
           <button class="ed-tab" type="button" data-edtab="activity">Activity</button>
         </div>
         <div id="edProps" class="ed-tabpanel"></div>
@@ -236,6 +239,21 @@
             <input id="edChatInput" type="text" placeholder="Ask the editor agent…" autocomplete="off" />
             <button id="edChatSend" class="btn small primary" type="submit">Send</button>
           </form>
+        </div>
+        <div id="edRenders" class="ed-tabpanel" hidden>
+          <div class="ed-render-box">
+            <div class="ed-field"><span>Short edge</span>
+              <select id="edRenderRes">
+                <option value="360">360p · fastest</option>
+                <option value="540">540p</option>
+                <option value="720" selected>720p</option>
+                <option value="1080">1080p</option>
+              </select>
+            </div>
+            <button id="edRenderStart" class="btn small primary" type="button">Render project</button>
+            <p class="ed-chat-note">Rendering runs on the local worker in chunks, so a long timeline does not have to fit in memory. You can cancel while it encodes.</p>
+          </div>
+          <div id="edExportList" class="ed-exports"><div class="ed-empty">No exports yet.</div></div>
         </div>
         <div id="edActivity" class="ed-tabpanel" hidden><ul id="edActivityList" class="ed-activity"></ul></div>
       </aside>
