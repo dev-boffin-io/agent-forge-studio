@@ -281,3 +281,18 @@ cd workers/captions && pip install -r requirements.txt && uvicorn main:app --hos
   `cd workers && python -m unittest test_jobs`, `cd workers/render && python -m unittest test_core test_api`,
   `cd workers/tts && python -m unittest test_langvoice test_api`,
   `cd workers/captions && python -m unittest test_api`. JS tests: `npm test`.
+
+
+## Editor page (formerly the Auto-Forge button)
+
+The **🎬 Editor** button in the chat header opens a full-screen video editor. You and the agent work on the same
+timeline: every agent edit streams in live (🤖 indicator, History and Activity tabs), `suggest` mode lets you accept or
+reject its proposals, and **🤖 Ask** sends the selected clip to the agent. On a phone the page uses a preview-on-top /
+timeline-below layout with a bottom tool dock (Media, Text, Edit, Agent, Auto, Export).
+
+**✨ Auto** runs the old Auto-Forge pipeline (research → script → voice → footage) and lays the result out as a new
+project in the Editor instead of rendering blindly; render and upload from there.
+
+If a stale `model` in `config.json` is not installed on the server, Auto falls back to an installed model and says so
+instead of failing with `HTTP 404 … model 'x' not found`. Tests now run with their own `OLLAMA_STUDIO_CONFIG`, so
+`npm test` can no longer overwrite your real config with `model: "fake"`.

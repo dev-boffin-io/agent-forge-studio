@@ -725,3 +725,55 @@ body.jobs-running .tree-dl[data-build] { opacity: .3; pointer-events: none; }   
 .ed-render-bar i { display: block; height: 100%; background: var(--accent); transition: width .25s linear; }
 .ed-export-video { width: 100%; max-height: 180px; border-radius: 6px; background: #000; margin-bottom: 7px; }
 .ed-export .btn { text-decoration: none; display: inline-block; }
+
+/* ---------- Editor page (opened from the 🎬 Editor button) ---------- */
+body.ed-page .topbar, body.ed-page .viewtabs { display: none; }
+body.ed-page .editor-view { min-height: 0; height: 100%; }
+.ed-back { font-weight: 600; }
+.ed-quick { white-space: nowrap; }
+.ed-live { color: #9ad1ff; border-color: #2c5d8f; }
+.ed-live.busy { animation: ed-pulse 1.2s ease-in-out infinite; }
+@keyframes ed-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+#edAutoIdea { width: 100%; box-sizing: border-box; margin-bottom: 8px; resize: vertical; min-height: 64px;
+  background: var(--bg); color: var(--text, inherit); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font: inherit; }
+#edAuto .autoforge { margin: 0 0 10px; }
+.ed-dock { display: none; }
+.ed-sheet-scrim { display: none; }
+
+@media (max-width: 900px) {
+  /* KineMaster-style phone layout: preview on top, timeline underneath, tool dock at the bottom,
+     panels slide up as bottom sheets so the timeline stays visible while you and the agent work. */
+  body.ed-page .editor-view { overflow: hidden; position: relative; padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px)); }
+  body.ed-page .ed-head { flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; gap: 6px; scrollbar-width: none; }
+  body.ed-page .ed-head-left, body.ed-page .ed-head-right { flex-wrap: nowrap; flex: none; gap: 6px; }
+  body.ed-page .ed-project-pick span { display: none; }
+  body.ed-page .ed-project-pick select { min-width: 110px; max-width: 38vw; }
+  body.ed-page #edRev, body.ed-page #edRefresh { display: none; }
+  body.ed-page .ed-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+  body.ed-page .ed-center { order: 1; flex: 1; height: auto; min-height: 0; grid-template-rows: minmax(120px, 40%) auto minmax(0, 1fr); }
+  body.ed-page .ed-tl-tools { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  body.ed-page .ed-tl-tools > * { flex: none; }
+  body.ed-page .ed-left, body.ed-page .ed-right {
+    position: fixed; left: 0; right: 0; bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    height: 54vh; max-height: none; min-height: 0; z-index: 40; border: none; border-top: 1px solid var(--border);
+    border-radius: 14px 14px 0 0; background: var(--bg-2); box-shadow: 0 -10px 30px rgba(0,0,0,.55);
+    transform: translateY(120%); transition: transform .22s ease; overflow-y: auto;
+  }
+  body.ed-page .editor-view.sheet-left .ed-left, body.ed-page .editor-view.sheet-right .ed-right { transform: none; }
+  body.ed-page .ed-assets { max-height: none; }
+  body.ed-page .ed-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  body.ed-page .ed-tab { flex: none; }
+  body.ed-page .ed-dock {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; display: flex;
+    height: calc(58px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: #0d1117; border-top: 1px solid var(--border);
+  }
+  body.ed-page .ed-dock button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    background: none; border: none; color: var(--muted); font-size: 11px; padding: 4px 0;
+  }
+  body.ed-page .ed-dock button span { font-size: 19px; line-height: 1; }
+  body.ed-page .ed-dock button.active { color: var(--accent); }
+  body.ed-page .ed-sheet-scrim { position: fixed; inset: 0; bottom: calc(58px + env(safe-area-inset-bottom, 0px)); z-index: 35; background: rgba(0,0,0,.4); }
+  body.ed-page .ed-sheet-scrim:not([hidden]) { display: block; }
+}

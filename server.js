@@ -840,7 +840,7 @@ async function handleApi(req, res, url) {
         emit('question', { id, question, options });
         setTimeout(() => { if (pendingQuestions.has(id)) { pendingQuestions.delete(id); resolve(''); } }, 600000);
       });
-      const result = await autoforge.runAutoForge({ idea, cfg: c, emit, signal: controller.signal, onQuestion, review: b.review === true });
+      const result = await autoforge.runAutoForge({ idea, cfg: c, emit, signal: controller.signal, onQuestion, review: b.review === true, toEditor: b.toEditor === true });
       if (!result.ok) emit('error', { message: `Error in Auto-Forge step "${result.failedStep}"`, failedStep: result.failedStep });
     } catch (e) {
       log.error('server', 'autoforge failed', e);

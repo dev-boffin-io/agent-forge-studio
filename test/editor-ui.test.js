@@ -49,3 +49,16 @@ test('editor UI: render/export controls and progress are wired', () => {
   assert.match(editor, /function startRender/);
   assert.match(editor, /function pollRender/);
 });
+
+test('editor page: chat header opens the Editor (no Auto-Forge button), dock + Auto tab exist', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(html, /id="openEditorBtn"[^>]*>🎬 Editor</);
+  assert.ok(!html.includes('autoForgeBtn'), 'old Auto-Forge button is gone');
+  for (const id of ['edBack', 'edDock', 'edAuto', 'edAutoRun', 'edAutoIdea', 'edSplit', 'edDelete', 'edAsk', 'edAgentLive', 'autoforgePanel']) {
+    assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  }
+  // the pipeline progress lives inside the Editor page now
+  assert.ok(html.indexOf('id="autoforgePanel"') > html.indexOf('id="editorView"'));
+});

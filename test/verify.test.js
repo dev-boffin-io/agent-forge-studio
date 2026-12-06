@@ -176,7 +176,7 @@ function fakeOllama(script) {
 
 function startServer() {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(ROOT, 'server.js'), '--port', '0', '--dir', env.dir], { env: { ...process.env, OLLAMA_STUDIO_HOME: env.home }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(ROOT, 'server.js'), '--port', '0', '--dir', env.dir], { env: { ...process.env, OLLAMA_STUDIO_HOME: env.home, OLLAMA_STUDIO_CONFIG: require('node:path').join(env.home, 'config.json') }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('server did not start:\n' + out)); }, 20000);
     const onData = (d) => { out += d.toString(); const m = out.match(/url: http:\/\/[^:]+:(\d+)/); if (m) { clearTimeout(timer); resolve({ child, port: Number(m[1]) }); } };

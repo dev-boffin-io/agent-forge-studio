@@ -270,3 +270,72 @@ test('autoforge: TTS gets the cleaned narration, render gets the configured aspe
   const render = events.filter((e) => e.event === 'autoforge' && e.data.id === 'render' && e.data.status === 'skipped')[0];
   assert.match(render.data.detail, /no playable shot files/);       // the real reason, not "worker offline"
 });
+
+test('autoforge: a model the server does not have falls back to an installed one (no 404 in step 2)', async () => {
+  const dir = tmpDir();
+  const used = [];
+  const { deps } = baseDeps(dir, {
+    listModels: async () => [{ name: 'gemma4:26b' }],
+    sendChat: async (_p, o) => { used.push(o.model); return { text: '# Hook\n\nbody\n' }; },
+  });
+  const { events, emit } = collect();
+  const res = await runAutoForge({ idea: 'x', cfg: { model: 'fake' }, emit, onQuestion: async () => UPLOAD_NO, deps });
+  assert.equal(res.ok, true);
+  assert.equal(used[0], 'gemma4:26b');
+  assert.ok(events.some((e) => e.event === 'warning' && /fake/.test(e.data.message)));
+});
+
+test('autoforge: an installed model is kept as-is (":latest" tolerated)', async () => {
+  const dir = tmpDir();
+  const used = [];
+  const { deps } = baseDeps(dir, {
+    listModels: async () => [{ name: 'llama3:latest' }, { name: 'other' }],
+    sendChat: async (_p, o) => { used.push(o.model); return { text: '# Hook\n\nbody\n' }; },
+  });
+  const { emit } = collect();
+  await runAutoForge({ idea: 'x', cfg: { model: 'llama3' }, emit, onQuestion: async () => UPLOAD_NO, deps });
+  assert.equal(used[0], 'llama3');
+});
+
+test('autoforge: toEditor builds an editor project, skips render/upload and reports its id', async () => {
+  const dir = tmpDir();
+  let built = null;
+  const { deps } = baseDeps(dir, {
+    listModels: async () => [],
+    findStockFootage: async () => ({ shots: [{ file: 'a.mp4' }], stub: false, provider: 'x', count: 1 }),
+    prepareFootage: (o) => ({ shots: o.shots }),
+    resolveMusic: () => null,
+    executeTool: async (name) => (name === 'render_plan'
+      ? { content: JSON.stringify({ cuts: [{ file: 'a.mp4', start: 0, dur: 4 }], total: 4, fps: 30 }) }
+      : { content: '{}' }),
+    buildEditorProject: (o) => { built = o; return { id: 'af-test' }; },
+  });
+  const { events, emit } = collect();
+  let asked = false;
+  const res = await runAutoForge({ idea: 'x', cfg: { model: 'm' }, emit, toEditor: true, onQuestion: async () => { asked = true; return UPLOAD_YES; }, deps });
+  assert.equal(res.ok, true);
+  assert.equal(res.projectId, 'af-test');
+  assert.equal(asked, false, 'no upload gate in editor mode');
+  assert.equal(built.plan.cuts.length, 1);
+  const done = afEvents(events).find((e) => e.id === 'done');
+  assert.equal(done.projectId, 'af-test');
+  assert.ok(afEvents(events).some((e) => e.status === 'done' && e.projectId === 'af-test'));
+});
+
+test('autoforge-editor: lays cuts, voice, music and a title out as a real project', () => {
+  const made = [];
+  const { buildEditorProject } = require('../lib/autoforge-editor');
+  const view = buildEditorProject({
+    idea: 'Why shorts stall', slug: 'why-shorts', script: '# Big Title\n\nbody',
+    plan: { cuts: [{ file: 'a.mp4', start: 1, dur: 3 }, { file: 'b.mp4', start: 0, dur: 2 }], total: 5, fps: 24 },
+    audio: 'v.mp3', voiceDuration: 5, music: { file: 'm.mp3', volume: 0.1 }, cfg: { videoAspect: '9:16' },
+    projects: { create: (o) => { made.push(o); return { id: o.id }; } },
+  });
+  const o = made[0];
+  assert.match(view.id, /^af-why-shorts-/);
+  assert.equal(o.settings.aspect, '9:16');
+  assert.deepEqual(o.clips.filter((c) => c.trackId === 'video').map((c) => [c.start, c.in, c.out]), [[0, 1, 4], [3, 0, 2]]);
+  assert.ok(o.clips.some((c) => c.trackId === 'voice' && c.out === 5));
+  assert.ok(o.clips.some((c) => c.trackId === 'music' && c.volume === 0.1));
+  assert.ok(o.clips.some((c) => c.trackId === 'text' && c.text === 'Big Title'));
+});

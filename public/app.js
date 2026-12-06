@@ -1846,7 +1846,10 @@ function afSetStep(step, id, status, detail) {
 
 function afHandle(ev) {
   if (ev.id === 'start') { afShowPanel(ev.idea); setStatus('auto-forge: starting…', 'busy'); return; }
-  if (ev.id === 'done') { setStatus(ev.uploaded ? 'auto-forge: uploaded ✓' : 'auto-forge: finished', ev.uploaded ? 'ok' : ''); return; }
+  if (ev.id === 'done') {
+    setStatus(ev.projectId ? 'editor: project ready' : ev.uploaded ? 'auto-forge: uploaded ✓' : 'auto-forge: finished', ev.uploaded || ev.projectId ? 'ok' : '');
+    return;
+  }
   if (ev.status === 'progress') {
     const li = $('autoforgeSteps').querySelector(`.af-step[data-id="${ev.id}"]`);
     if (!li) return;
@@ -1866,6 +1869,8 @@ function afHandle(ev) {
     return;
   }
   afSetStep(ev.step, ev.id, ev.status, ev.detail || (ev.status === 'error' ? 'Error: ' + (ev.error || 'failed') : ''));
+  // the pipeline laid its output out as an Editor project: open it so the person and the agent can finish it together
+  if (ev.projectId && ev.status === 'done' && window.editorStudio) window.editorStudio.open(ev.projectId);
   if (ev.status === 'error') setStatus(`auto-forge: error in step ${ev.step} (${ev.label})`, 'err');
   else if (ev.status === 'skipped') pfNote(`⚠ Auto-Forge step ${ev.step} (${ev.label}) used a placeholder`);
 }
@@ -2088,7 +2093,7 @@ function tlInit() {
   });
 }
 
-async function startAutoForge(idea, { review = false } = {}) {
+async function startAutoForge(idea, { review = false, toEditor = false } = {}) {
   if (state.streaming) { pfNote('⚠ a run is already in progress'); return; }
   state.streaming = true;
   state.afRun = true;
@@ -2104,7 +2109,7 @@ async function startAutoForge(idea, { review = false } = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: ac.signal,
-      body: JSON.stringify({ idea, review, model: state.model }),
+      body: JSON.stringify({ idea, review, toEditor, model: ($('model') && $('model').value) || state.model }),
     });
     if (!res.ok || !res.body) {
       let msg = `HTTP ${res.status}`;
@@ -2128,16 +2133,6 @@ async function startAutoForge(idea, { review = false } = {}) {
     applyComposerLock();
   }
   if (finished) loadTree().catch(() => {});
-}
-
-function promptAutoForge() {
-  const panel = $('autoforgePanel');
-  if (!panel.hidden) { panel.hidden = true; return; }
-  const idea = window.prompt('What should Auto-Forge make today?\n\nGive it a topic or a working idea, e.g. "5 fixes for a channel stuck under 500 views".');
-  if (!idea || !idea.trim()) return;
-  const review = window.confirm('Pause before the render so you can edit the timeline (together with the agent)?\n\nOK = review the cuts first\nCancel = fully automatic');
-  addMessage('user', '🚀 Auto-Forge: ' + idea.trim() + (review ? ' (review before render)' : ''));
-  startAutoForge(idea.trim(), { review });
 }
 
 /* ---------- platform credentials ---------- */
@@ -2405,7 +2400,6 @@ function platformInit() {
   if ($('connectGAgent')) $('connectGAgent').addEventListener('click', () => pfConnect('g', 'gAuthStatus', 'connectGAgent'));
   if ($('launchBrowser')) $('launchBrowser').addEventListener('click', pfLaunchBrowser);
 
-  if ($('autoForgeBtn')) $('autoForgeBtn').addEventListener('click', promptAutoForge);
   if ($('autoforgeClose')) $('autoforgeClose').addEventListener('click', () => { $('autoforgePanel').hidden = true; });
   if ($('openYtStudio')) $('openYtStudio').addEventListener('click', pfOpenPlatforms);
 

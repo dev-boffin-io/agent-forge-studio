@@ -81,18 +81,9 @@
           <button id="forkSession" class="btn small ghost" title="Branch this session">Fork</button>
           <button id="compactSession" class="btn small ghost" title="Summarise old context">Compact</button>
           <button id="summariesBtn" class="btn small ghost" title="Read the summaries of this session (/summaries)">Summaries</button>
-          <button id="autoForgeBtn" class="btn small primary" title="One-click end-to-end: idea → research → script → voice → footage → render → thumbnail → upload">🚀 Auto-Forge</button>
+          <button id="openEditorBtn" class="btn small primary" title="Open the Editor page — a full video editor where you and the agent work on the same timeline">🎬 Editor</button>
           <button id="openYtStudio" class="btn small ghost" title="YouTube Studio and the automation browser">📺 Studio</button>
         </div>
-      </div>
-      <div id="autoforgePanel" class="autoforge" hidden>
-        <div class="autoforge-head">
-          <span class="autoforge-title">🚀 Auto-Forge</span>
-          <span id="autoforgeIdea" class="autoforge-idea"></span>
-          <button id="autoforgeClose" class="btn small ghost" type="button" aria-label="Hide Auto-Forge panel" title="Hide">✕</button>
-        </div>
-        <ol id="autoforgeSteps" class="autoforge-steps"></ol>
-        <div id="autoforgeTimeline" class="af-timeline" hidden></div>
       </div>
       <div id="todos" class="todos" hidden></div>
       <div id="messages" class="messages"></div>
@@ -131,11 +122,13 @@
   <main id="editorView" class="editor-view" hidden>
     <div class="ed-head">
       <div class="row ed-head-left">
+        <button id="edBack" class="btn small ghost ed-back" type="button" title="Back to the agent chat">← Chat</button>
         <label class="ed-project-pick"><span>Project</span><select id="edProject"></select></label>
         <button id="edNewProject" class="btn small" type="button" title="Create a project">+ New</button>
         <button id="edRefresh" class="btn small ghost" type="button" title="Reload projects and history">↻</button>
       </div>
       <div class="row ed-head-right">
+        <span id="edAgentLive" class="status ed-live" hidden aria-live="polite"></span>
         <span id="edMode" class="status" title="Agent editing mode">direct</span>
         <span id="edRev" class="status" title="Project revision">rev —</span>
         <span id="edRenderStatus" class="status" hidden></span>
@@ -192,6 +185,9 @@
 
         <div class="ed-timeline">
           <div class="ed-tl-tools">
+            <button id="edSplit" class="btn small ed-quick" type="button" title="Split the selected clip at the playhead (S)">✂ Split</button>
+            <button id="edDelete" class="btn small ed-quick" type="button" title="Delete the selected clip (Del)">🗑 Delete</button>
+            <button id="edAsk" class="btn small ed-quick" type="button" title="Ask the agent about the selected clip">🤖 Ask</button>
             <button id="edZoomOut" class="btn small ghost" type="button" title="Zoom out">−</button>
             <span id="edZoomLabel" class="ed-dim"></span>
             <button id="edZoomIn" class="btn small ghost" type="button" title="Zoom in">+</button>
@@ -226,7 +222,8 @@
         <div class="ed-tabs" role="tablist">
           <button class="ed-tab active" type="button" data-edtab="props">Properties</button>
           <button class="ed-tab" type="button" data-edtab="history">History</button>
-          <button class="ed-tab" type="button" data-edtab="chat">Editor Chat</button>
+          <button class="ed-tab" type="button" data-edtab="chat">Agent</button>
+          <button class="ed-tab" type="button" data-edtab="auto">✨ Auto</button>
           <button class="ed-tab" type="button" data-edtab="renders">Exports</button>
           <button class="ed-tab" type="button" data-edtab="activity">Activity</button>
         </div>
@@ -239,6 +236,22 @@
             <input id="edChatInput" type="text" placeholder="Ask the editor agent…" autocomplete="off" />
             <button id="edChatSend" class="btn small primary" type="submit">Send</button>
           </form>
+        </div>
+        <div id="edAuto" class="ed-tabpanel" hidden>
+          <div class="ed-render-box">
+            <p class="ed-chat-note">Give the agent an idea. It researches, writes the script, records the voice, finds footage and lays everything out on a new timeline here — then you and the agent polish it together before you render.</p>
+            <textarea id="edAutoIdea" rows="3" placeholder="Video idea — e.g. Why YouTube Shorts stop at 10k views"></textarea>
+            <button id="edAutoRun" class="btn small primary" type="button">✨ Make it in the Editor</button>
+          </div>
+        <div id="autoforgePanel" class="autoforge" hidden>
+          <div class="autoforge-head">
+            <span class="autoforge-title">✨ Auto progress</span>
+            <span id="autoforgeIdea" class="autoforge-idea"></span>
+            <button id="autoforgeClose" class="btn small ghost" type="button" aria-label="Hide progress" title="Hide">✕</button>
+          </div>
+          <ol id="autoforgeSteps" class="autoforge-steps"></ol>
+          <div id="autoforgeTimeline" class="af-timeline" hidden></div>
+        </div>
         </div>
         <div id="edRenders" class="ed-tabpanel" hidden>
           <div class="ed-render-box">
@@ -258,6 +271,15 @@
         <div id="edActivity" class="ed-tabpanel" hidden><ul id="edActivityList" class="ed-activity"></ul></div>
       </aside>
     </div>
+    <nav id="edDock" class="ed-dock" aria-label="Editor tools">
+      <button type="button" data-dock="media"><span>🎞</span>Media</button>
+      <button type="button" data-dock="text"><span>T</span>Text</button>
+      <button type="button" data-dock="props"><span>🎚</span>Edit</button>
+      <button type="button" data-dock="chat"><span>🤖</span>Agent</button>
+      <button type="button" data-dock="auto"><span>✨</span>Auto</button>
+      <button type="button" data-dock="renders"><span>⬆</span>Export</button>
+    </nav>
+    <div id="edSheetScrim" class="ed-sheet-scrim" hidden></div>
   </main>
 
   <div id="menuScrim" class="scrim" aria-hidden="true"></div>

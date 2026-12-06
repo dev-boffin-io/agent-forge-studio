@@ -97,6 +97,8 @@
     $('viewEditorTab').classList.toggle('active', editor);
     $('viewAgentTab').setAttribute('aria-selected', String(!editor));
     $('viewEditorTab').setAttribute('aria-selected', String(editor));
+    document.body.classList.toggle('ed-page', editor);
+    if (!editor) closeSheet();
     if (editor) {
       if (typeof closePanels === 'function') closePanels();
       if (!S.loaded) loadProjects().catch((e) => { edStatus(e.message, 'err'); activity(e.message, 'err'); });
@@ -181,6 +183,7 @@
       if (data.type !== 'project' || !data.project || data.project.id !== id) return;
       adopt(data.project, data);
       if (data.author === 'agent' && ['ops', 'suggest', 'accept_suggestion'].includes(data.action)) {
+        agentLive('🤖 agent edited the timeline', 4000);
         activity(`agent ${data.action === 'suggest' ? 'proposed' : data.action === 'accept_suggestion' ? 'accepted a suggestion' : describeOps(data.ops)}`, 'agent');
         loadHistory().catch(() => {});
       }
@@ -1483,6 +1486,80 @@
     const off = !S.project || S.chatStreaming;
     if (input) input.disabled = off;
     if (send) { send.disabled = off; send.textContent = S.chatStreaming ? '…' : 'Send'; }
+    if (S.chatStreaming) agentLive('🤖 agent is working…', 0);
+    else if (S.liveSticky) agentLive('', 0);
+  }
+
+  /* ---------------- page chrome: sheets, dock, live indicator ---------------- */
+
+  function agentLive(text, ttl) {
+    const el = $('edAgentLive');
+    if (!el) return;
+    clearTimeout(S.liveTimer);
+    S.liveSticky = !text ? false : ttl === 0;
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.classList.toggle('busy', !!text && ttl === 0);
+    if (text && ttl > 0) S.liveTimer = setTimeout(() => { el.hidden = true; }, ttl);
+  }
+
+  function closeSheet() {
+    const v = $('editorView');
+    if (!v) return;
+    v.classList.remove('sheet-left', 'sheet-right');
+    $('edSheetScrim').hidden = true;
+    document.querySelectorAll('#edDock [data-dock]').forEach((b) => b.classList.remove('active'));
+    S.dock = null;
+  }
+
+  function selectTab(tab) {
+    const btn = document.querySelector(`.ed-tab[data-edtab="${tab}"]`);
+    if (btn) btn.click();
+  }
+
+  function openSheet(name) {
+    const v = $('editorView');
+    if (S.dock === name) { closeSheet(); return; }
+    closeSheet();
+    S.dock = name;
+    if (name === 'media') v.classList.add('sheet-left');
+    else { selectTab(name); v.classList.add('sheet-right'); }
+    $('edSheetScrim').hidden = false;
+    document.querySelectorAll('#edDock [data-dock]').forEach((b) => b.classList.toggle('active', b.dataset.dock === name));
+  }
+
+  function splitSelected() {
+    const clip = S.selected ? clipOf(S.selected) : null;
+    if (!clip) { edStatus('Select a clip first', 'err'); return; }
+    const at = S.currentTime - Number(clip.start);
+    if (!(at > MIN_DUR && at < clipDur(clip) - MIN_DUR)) { edStatus('Move the playhead inside the clip to split it', 'err'); return; }
+    applyOps([{ op: 'split_clip', id: clip.id, at: round(at) }], 'split clip');
+  }
+
+  function deleteSelected() {
+    if (!S.selected) { edStatus('Select a clip first', 'err'); return; }
+    const id = S.selected;
+    S.selected = null;
+    applyOps([{ op: 'remove_clip', id }], 'remove clip');
+  }
+
+  function askAboutSelected() {
+    const clip = S.selected ? clipOf(S.selected) : null;
+    openSheet('chat');
+    const input = $('edChatInput');
+    if (!input) return;
+    const label = clip ? (clip.name || clip.text || clip.file || clip.id) : '';
+    input.value = clip ? `About clip "${label}" (${clip.id}) at ${Number(clip.start).toFixed(1)}s: ` : '';
+    input.focus();
+  }
+
+  async function runAuto() {
+    const idea = String(($('edAutoIdea') || {}).value || '').trim();
+    if (!idea) { edStatus('Write a video idea first', 'err'); return; }
+    if (typeof startAutoForge !== 'function') { edStatus('Auto is not available', 'err'); return; }
+    $('edAutoRun').disabled = true;
+    try { await startAutoForge(idea, { toEditor: true }); }
+    finally { $('edAutoRun').disabled = false; }
   }
 
   function renderChat() {
@@ -1698,6 +1775,19 @@
   function bind() {
     $('viewAgentTab').addEventListener('click', () => showView('agent'));
     $('viewEditorTab').addEventListener('click', () => showView('editor'));
+    if ($('openEditorBtn')) $('openEditorBtn').addEventListener('click', () => showView('editor'));
+    $('edBack').addEventListener('click', () => showView('agent'));
+    $('edSplit').addEventListener('click', splitSelected);
+    $('edDelete').addEventListener('click', deleteSelected);
+    $('edAsk').addEventListener('click', askAboutSelected);
+    $('edAutoRun').addEventListener('click', () => { runAuto().catch((e) => edStatus(e.message, 'err')); });
+    $('edSheetScrim').addEventListener('click', closeSheet);
+    $('edDock').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dock]');
+      if (!b) return;
+      if (b.dataset.dock === 'text') { closeSheet(); addText(); return; }
+      openSheet(b.dataset.dock);
+    });
     $('edProject').addEventListener('change', () => openProject($('edProject').value));
     $('edNewProject').addEventListener('click', newProject);
     $('edRefresh').addEventListener('click', () => {
@@ -1782,7 +1872,7 @@
       const tab = b.dataset.edtab;
       S.tab = tab;
       document.querySelectorAll('.ed-tab').forEach((x) => x.classList.toggle('active', x === b));
-      for (const [id, name] of [['edProps', 'props'], ['edHistory', 'history'], ['edChat', 'chat'], ['edRenders', 'renders'], ['edActivity', 'activity']]) {
+      for (const [id, name] of [['edProps', 'props'], ['edHistory', 'history'], ['edChat', 'chat'], ['edAuto', 'auto'], ['edRenders', 'renders'], ['edActivity', 'activity']]) {
         const el = $(id);
         if (el) el.hidden = name !== tab;
       }
@@ -1807,7 +1897,14 @@
   }
 
   window.editorStudio = {
-    open: (id) => { showView('editor'); return openProject(id); },
+    show: () => showView('editor'),
+    open: async (id) => {
+      showView('editor');
+      for (let i = 0; i < 40 && S.loadingProject; i++) await new Promise((r) => setTimeout(r, 100));
+      await loadProjects().catch(() => {});
+      for (let i = 0; i < 40 && S.loadingProject; i++) await new Promise((r) => setTimeout(r, 100));
+      return openProject(id);
+    },
     refresh: () => loadProjects(),
     get project() { return S.project; },
   };
