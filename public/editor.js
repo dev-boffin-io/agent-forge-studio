@@ -180,6 +180,7 @@
       let data;
       try { data = JSON.parse(ev.data); } catch { return; }
       if (data.type === 'ready' && data.project) { adopt(data.project); return; }
+      if (data.type === 'notice') { activity((data.kind === 'temp-cleaned' ? '🧹 ' : '⚠ ') + (data.message || data.kind), data.kind === 'temp-cleaned' ? 'ok' : 'err'); return; }
       if (data.type !== 'project' || !data.project || data.project.id !== id) return;
       adopt(data.project, data);
       if (data.author === 'agent' && ['ops', 'suggest', 'accept_suggestion'].includes(data.action)) {
@@ -245,11 +246,29 @@
   async function newProject() {
     const name = window.prompt('New project name:', 'Untitled project');
     if (!name || !name.trim()) return;
+    // Optional topic: the agent then writes the script, downloads as much footage as it needs into a temporary
+    // folder, places every sentence frame-aware on the timeline, and the folder is deleted after the final export.
+    const topic = window.prompt('Video topic (optional) — the agent will write the script, download footage into a temporary folder and assemble the timeline. Leave empty for a blank project:', '');
+    if (topic === null) return;
+    if (topic.trim()) return startFromTopic(name.trim(), topic.trim());
     try {
       const data = await req('/api/projects', { method: 'POST', body: JSON.stringify({ name: name.trim() }) });
       S.projects.unshift(data.project);
       await openProject(data.project.id);
       activity(`created ${data.project.name}`, 'ok');
+    } catch (e) {
+      edStatus(e.message, 'err');
+      activity(e.message, 'err');
+    }
+  }
+
+  async function startFromTopic(name, topic) {
+    try {
+      const data = await req('/api/projects/start', { method: 'POST', body: JSON.stringify({ name, topic }) });
+      S.projects.unshift(data.project);
+      await openProject(data.project.id);
+      activity(`created ${data.project.name} — the agent is assembling it`, 'ok');
+      await sendEditorChat(data.kickoff);
     } catch (e) {
       edStatus(e.message, 'err');
       activity(e.message, 'err');

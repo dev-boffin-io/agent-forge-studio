@@ -31,6 +31,9 @@ const { statusFor, explain } = require('./lib/errors');
 const timeline = require('./lib/timeline');
 const project = require('./lib/project');
 const projectAssets = require('./lib/project-assets');
+const tempwork = require('./lib/tempwork');
+const renderWatch = require('./lib/render-watch');
+const procGuard = require('./lib/proc-guard');
 const { serveFile, downloadBlockedReason } = require('./lib/serve-file');
 const { createWaker } = require('./lib/wake');
 const { createGuard, hostOnly, parseCookies: parseGuardCookies } = require('./lib/guard');
@@ -605,6 +608,32 @@ async function handleApi(req, res, url) {
       throw e;
     }
   }
+  /* --- Editor: start a project from a topic (script → temp folder → footage → frame-matched timeline, done by the agent) --- */
+  if (pathname === '/api/projects/start' && method === 'POST') {
+    const b = await readBody(req);
+    const topic = String(b.topic || '').trim();
+    if (!topic) return sendJson(res, 400, { error: 'a topic is required' });
+    try {
+      const created = project.create({ name: String(b.name || topic).slice(0, 80), settings: { mode: 'direct' }, author: 'user' });
+      const temp = tempwork.forProject(created.id, topic);
+      const kickoff = require('./lib/editor-flow').kickoffPrompt({ topic, script: b.script ? String(b.script) : '', temp, projectId: created.id });
+      return sendJson(res, 201, { project: created, temp: { id: temp.id, dir: temp.dirRel, footage: temp.footageRel }, kickoff });
+    } catch (e) {
+      if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code });
+      throw e;
+    }
+  }
+  if (pathname === '/api/temp' && method === 'GET') return sendJson(res, 200, { temp: tempwork.list() });
+  if (seg[1] === 'projects' && seg.length === 4 && seg[3] === 'temp' && (method === 'GET' || method === 'DELETE')) {
+    const id = seg[2];
+    try { project.get(id); } catch (e) { if (e instanceof project.ProjectError) return sendJson(res, e.status, { error: e.message, code: e.code }); throw e; }
+    const found = tempwork.findForProject(id);
+    if (method === 'GET') {
+      return sendJson(res, 200, { exists: !!found, ...(found ? { dir: found.dirRel, ...tempwork.sizeOf(found.dir), locked: tempwork.isLocked(found.id) } : {}), cleaned: tempwork.tombstone(`proj-${tempwork.safeId(id)}`) });
+    }
+    if (!found) return sendJson(res, 200, { ok: true, removed: false, note: 'nothing to delete' });
+    return sendJson(res, 200, tempwork.cleanupProject(id, { reason: 'deleted by the user' }));
+  }
   if (seg[1] === 'projects' && seg.length >= 3) {
     const id = seg[2];
     if (seg.length === 4 && seg[3] === 'events' && method === 'GET') {
@@ -686,9 +715,21 @@ async function handleApi(req, res, url) {
             timeoutMs: 30000,
           });
           if (!started || !started.jobId) throw new Error('render worker returned no jobId');
+          // The server (not the browser tab) owns the end of the job: it waits for the worker with a deadline, cancels a
+          // stuck encode, and — once the final MP4 exists — deletes the project's temporary footage folder.
+          const tmp = tempwork.findForProject(id);
+          renderWatch.watch({
+            platform, cfg: cfg.loadConfig(), jobId: started.jobId, out: outAbs, tempId: tmp && tmp.id,
+            deadlineMs: Number(cfg.loadConfig().renderDeadlineMs) || undefined,
+            onEvent: (ev) => {
+              if (ev.state === 'succeeded' && ev.cleaned && ev.cleaned.removed) project.notify(id, { kind: 'temp-cleaned', freedBytes: ev.cleaned.freedBytes, files: ev.cleaned.files, message: `Temporary footage deleted (${(ev.cleaned.freedBytes / 1048576).toFixed(1)} MB freed).` });
+              else if (ev.state !== 'succeeded') project.notify(id, { kind: 'render-' + ev.state, message: ev.error || ev.state });
+            },
+          }).catch((e) => log.warn('server', 'render watcher failed', e));
           return sendJson(res, 202, {
             jobId: started.jobId, file: ws.rel(outAbs), out: outAbs,
             name, resolution, revision: view.revision, status: started.status || 'queued',
+            tempCleanup: tmp ? 'after the render succeeds' : null,
           });
         } catch (e) {
           return sendJson(res, 502, { error: `render worker unavailable: ${e.message}` });
@@ -947,10 +988,10 @@ async function handleChat(req, res) {
  * wake-up turn started by the studio itself: the browser then attaches via /api/sessions/:id/attach).
  */
 function launchRun({ session, config, agent, model, text, att, res, wake = false, wakeDisplay }) {
-  const run = { id: session.id, ac: new AbortController(), events: [], subs: new Set(), base: null };
+  const run = { id: session.id, ac: new AbortController(), events: [], subs: new Set(), base: null, lastEvent: Date.now() };
   running.set(session.id, run);
   if (res) subscribe(run, res, { attach: false });
-  const emit = (ev) => publish(run, ev);
+  const emit = (ev) => { run.lastEvent = Date.now(); publish(run, ev); };
   const myPermissions = new Set();
   const myQuestions = new Set();
   const askPermission = ({ tool, category, summary }) => new Promise((resolve, reject) => {
@@ -967,6 +1008,20 @@ function launchRun({ session, config, agent, model, text, att, res, wake = false
     run.ac.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
     emit({ type: 'question', id, question, options });
   });
+  // Safety net: a run that produces no event at all for a long time (a tool ignoring its deadline, a dead model
+  // connection) is aborted so it can never stay "running" forever. Waiting for the person's answer does not count.
+  const idleMs = Math.max(5 * 60000, Number(config.agentIdleTimeoutMs) || 45 * 60000);
+  const stallWatch = setInterval(() => {
+    if (run.ac.signal.aborted) return;
+    const waitingOnPerson = [...pendingPermissions.values(), ...pendingQuestions.values()].some((p) => p.sessionId === session.id);
+    if (waitingOnPerson) { run.lastEvent = Date.now(); return; }
+    if (Date.now() - run.lastEvent > idleMs) {
+      log.warn('server', `session ${session.id} had no activity for ${Math.round(idleMs / 60000)} min — aborting it`);
+      emit({ type: 'warning', message: `⏱ No activity for ${Math.round(idleMs / 60000)} minutes — the run was stopped so nothing stays hanging. Completed work is saved; send a message to continue.` });
+      run.ac.abort();
+    }
+  }, 30000);
+  if (stallWatch.unref) stallWatch.unref();
   const heartbeat = setInterval(() => { for (const r of run.subs) { try { if (!r.writableEnded) r.write(': keepalive\n\n'); } catch (e) { log.debug('server', 'keepalive failed', e); } } }, 15000);
 
   // The run continues even if every client disconnects.
@@ -1016,6 +1071,7 @@ function launchRun({ session, config, agent, model, text, att, res, wake = false
       else emit({ type: 'error', message: String(err && err.message ? err.message : err) });
     } finally {
       clearInterval(heartbeat);
+      clearInterval(stallWatch);
       for (const id of myPermissions) pendingPermissions.delete(id);
       for (const id of myQuestions) pendingQuestions.delete(id);
       try { await sessions.save(session); } catch (e) { log.error('server', `could not save session ${session.id} at the end of the run`, e); emit({ type: 'warning', message: `Could not save the session: ${e.message}` }); }
@@ -1105,6 +1161,13 @@ if (require.main === module) (async () => {
   let workDir;
   try { workDir = cfg.setWorkDir(args.dir || process.cwd()); } catch (e) { console.error(`cannot open the directory: ${e.message}`); log.error('boot', 'setWorkDir failed', e); process.exit(1); }
   pruneToolOutput();
+  procGuard.installExitHooks();
+  try {   // abandoned temporary footage (crashed run, closed tab) is removed on start and then hourly
+    const swept = tempwork.sweepStale({ maxAgeMs: (Number(cfg.loadConfig().tempMaxAgeHours) || 24) * 3600 * 1000 });
+    if (swept.length) log.info('boot', `removed ${swept.length} stale temporary footage folder(s)`);
+    const timer = setInterval(() => { try { tempwork.sweepStale({ maxAgeMs: (Number(cfg.loadConfig().tempMaxAgeHours) || 24) * 3600 * 1000 }); } catch (e) { log.debug('boot', 'temp sweep failed', e); } }, 3600 * 1000);
+    if (timer.unref) timer.unref();
+  } catch (e) { log.warn('boot', 'temporary-folder sweep failed', e); }
   if (args.session) startup.sessionId = args.session;
   else if (args.cont) { try { startup.sessionId = (await sessions.latest())?.id || null; } catch (e) { log.warn('boot', 'could not find the latest session to continue', e); } }
 

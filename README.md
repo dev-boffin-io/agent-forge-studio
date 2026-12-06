@@ -296,3 +296,27 @@ project in the Editor instead of rendering blindly; render and upload from there
 If a stale `model` in `config.json` is not installed on the server, Auto falls back to an installed model and says so
 instead of failing with `HTTP 404 … model 'x' not found`. Tests now run with their own `OLLAMA_STUDIO_CONFIG`, so
 `npm test` can no longer overwrite your real config with `model: "fake"`.
+
+## Footage flow: temporary folder, frame-aware placement, automatic cleanup
+
+One flow for **Auto-Forge**, **chat-assembled videos** and **Editor projects**:
+
+1. **Script** on a topic (Editor: *New project → enter a topic*; the agent runs the whole flow directly in the project).
+2. **Temporary folder** `autoforge-tmp/<id>/` (`footage/`, `frames/`, `work/`). `footage_gather` downloads as many clips as the
+   script needs (one English search phrase per spoken sentence; `stockFootage.maxClips`, default 40, `perLine`, default 1).
+3. **Frame-aware placement** (`lib/footage-match.js`, global: `footage_match` tool, Auto-Forge step 4): every sentence is put on the
+   voiceover timeline in whole frames at the project fps, matched to the clip that fits it (sampled frames judged by a vision model
+   when one is available, else clip title/tags/query) and to the best frame window of that clip. Cuts are gap-free and never exceed the
+   clip; a short clip is repeated as consecutive cuts. In an Editor project `footage_match apply=true` places the clips directly on the video track.
+4. **Cleanup**: when the final video exists (Auto-Forge/`render_video`, or the Editor export) the temp folder is deleted after the file
+   is verified (non-empty). A failed/cancelled render keeps it. Editor projects keep it until the export succeeds; abandoned
+   non-project folders are swept after `tempMaxAgeHours` (24). `temp_status` / `temp_cleanup` tools, `GET|DELETE /api/projects/:id/temp`.
+   Note: after cleanup, timeline clips that point into the temp folder are offline — run `footage_gather` + `footage_match` to edit again.
+
+### Hang guards
+- every agent tool call has a deadline (`toolTimeoutMs`, 15 min; render/generation/footage 45 min; paused while waiting for a permission
+  answer) and an AbortSignal that stops downloads, worker calls and ffmpeg;
+- a run with no activity for `agentIdleTimeoutMs` (45 min) is aborted;
+- helper binaries run through `lib/proc-guard.js` (hard timeout, process-group kill, killed on exit);
+- the server (not the browser tab) watches Editor/chat renders (`renderDeadlineMs`), cancels a stuck encode and then cleans up;
+- every stock download has its own timeout (`stockFootage.downloadTimeoutMs`), the gather phase a deadline (`gatherTimeoutMs`).

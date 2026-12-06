@@ -1850,6 +1850,7 @@ function afHandle(ev) {
     setStatus(ev.projectId ? 'editor: project ready' : ev.uploaded ? 'auto-forge: uploaded ✓' : 'auto-forge: finished', ev.uploaded || ev.projectId ? 'ok' : '');
     return;
   }
+  if (ev.id === 'cleanup') { if (ev.detail) { setStatus('auto-forge: ' + ev.detail, ev.status === 'done' ? 'ok' : ''); pfNote('🧹 ' + ev.detail); } return; }
   if (ev.status === 'progress') {
     const li = $('autoforgeSteps').querySelector(`.af-step[data-id="${ev.id}"]`);
     if (!li) return;
