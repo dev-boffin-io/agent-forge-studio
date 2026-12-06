@@ -303,11 +303,12 @@ One flow for **Auto-Forge**, **chat-assembled videos** and **Editor projects**:
 
 1. **Script** on a topic (Editor: *New project → enter a topic*; the agent runs the whole flow directly in the project).
 2. **Temporary folder** `autoforge-tmp/<id>/` (`footage/`, `frames/`, `work/`). `footage_gather` downloads as many clips as the
-   script needs (one English search phrase per spoken sentence; `stockFootage.maxClips`, default 40, `perLine`, default 1).
+   script needs (one English search phrase per spoken sentence; `stockFootage.maxClips`, default 90, `perLine`, default 2).
 3. **Frame-aware placement** (`lib/footage-match.js`, global: `footage_match` tool, Auto-Forge step 4): every sentence is put on the
    voiceover timeline in whole frames at the project fps, matched to the clip that fits it (sampled frames judged by a vision model
-   when one is available, else clip title/tags/query) and to the best frame window of that clip. Cuts are gap-free and never exceed the
-   clip; a short clip is repeated as consecutive cuts. In an Editor project `footage_match apply=true` places the clips directly on the video track.
+   when one is available, else clip title/tags/query) and to the best frame window of that clip. Each sentence is cut into short
+   shots (`stockFootage.cutSeconds`, default 2.6) from different clips. Cuts are gap-free and never exceed the clip; a short clip is
+   repeated as consecutive cuts. In an Editor project `footage_match apply=true` places the clips directly on the video track.
 4. **Cleanup**: when the final video exists (Auto-Forge/`render_video`, or the Editor export) the temp folder is deleted after the file
    is verified (non-empty). A failed/cancelled render keeps it. Editor projects keep it until the export succeeds; abandoned
    non-project folders are swept after `tempMaxAgeHours` (24). `temp_status` / `temp_cleanup` tools, `GET|DELETE /api/projects/:id/temp`.
@@ -320,3 +321,20 @@ One flow for **Auto-Forge**, **chat-assembled videos** and **Editor projects**:
 - helper binaries run through `lib/proc-guard.js` (hard timeout, process-group kill, killed on exit);
 - the server (not the browser tab) watches Editor/chat renders (`renderDeadlineMs`), cancels a stuck encode and then cleans up;
 - every stock download has its own timeout (`stockFootage.downloadTimeoutMs`), the gather phase a deadline (`gatherTimeoutMs`).
+
+## Short shots & animated text (Auto-Forge)
+
+**Many short shots.** Every sentence is cut into shots of about `stockFootage.cutSeconds` (default 2.6 s) taken from
+different clips, so the picture changes with the words. `perLine: 2` downloads two clips per sentence (up to
+`maxClips: 90`). Sentence boundaries are snapped to the real pauses in the voiceover, and each sentence uses the clips
+that were searched for *that* sentence.
+
+**Animated text in the narration's language.** For every `textAnimation.every`-th sentence (plus the hook and any
+sentence with a number) a short phrase from the narration appears with one of 9 styles (pop, slideUp, slideSide,
+wordPop, typewriter, wipe, zoomBlur, stamp, bounce). Text is never translated. The render worker burns it in with
+libass (`overlayAss`), which shapes Bengali / Hindi / Arabic correctly. It needs an installed font for the script:
+
+    apt install fonts-noto-core      # Debian / Termux proot (includes Noto Sans Bengali)
+
+Without a font that covers the script the overlay is skipped with a warning instead of drawing empty boxes. Turn it
+off with `"textAnimation": {"enabled": false}`; change the pace with `"stockFootage": {"cutSeconds": 2}`.

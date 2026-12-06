@@ -16,6 +16,16 @@ def _usable(binary):
 HAVE_FFMPEG = _usable("ffmpeg") and _usable("ffprobe")
 
 
+def _has_filter(name):
+    if not HAVE_FFMPEG:
+        return False
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, timeout=20)
+    return any(parts[1] == name for parts in (line.split() for line in (r.stdout or "").splitlines()) if len(parts) > 1)
+
+
+HAVE_ASS = _has_filter("ass")
+
+
 def ff(*args):
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
 
@@ -494,6 +504,52 @@ class MediaTests(unittest.TestCase):
         with self.assertRaises(core.RenderError) as cm:
             core.proxy(self.tmp / "none.mp4", self.tmp / "x.mp4")
         self.assertEqual(cm.exception.status, 404)
+
+
+class OverlayTests(unittest.TestCase):
+    ASS = (
+        "[Script Info]\n; kinetic-lang: en\n; kinetic-fonts: DejaVu Sans\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n"
+        "[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
+        "StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n"
+        "Style: Main,DejaVu Sans,80,&H00FFFFFF,&H00000000,&H00101010,&H99000000,-1,0,0,0,100,100,0,0,1,4,3,5,40,40,40,1\n\n"
+        "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
+        "Dialogue: 1,0:00:00.20,0:00:02.00,Main,,0,0,0,,{\\an5\\fad(200,200)}Hello\n"
+    )
+
+    def test_prepare_overlay_missing_file_is_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, warnings = core.prepare_overlay(Path(d) / "nope.ass", Path(d))
+            self.assertIsNone(out)
+            self.assertTrue(warnings)
+
+    @unittest.skipUnless(HAVE_ASS, "ffmpeg has no libass/ass filter")
+    def test_render_burns_in_text_animation(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            clip = d / "c.mp4"
+            voice = d / "v.mp3"
+            ff("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-pix_fmt", "yuv420p", str(clip))
+            ff("-f", "lavfi", "-i", "sine=f=300:d=3", str(voice))
+            ass = d / "t.ass"
+            ass.write_text(self.ASS, encoding="utf-8")
+            res = core.render([], str(voice), d / "o.mp4", cuts=[{"file": str(clip), "start": 0, "dur": 3}],
+                              overlay_ass=str(ass), short_side=360)
+            self.assertTrue(res["video"])
+            self.assertIs(res["textAnimation"], True)
+            self.assertGreater((d / "o.mp4").stat().st_size, 0)
+
+    @unittest.skipUnless(HAVE_ASS, "ffmpeg has no libass/ass filter")
+    def test_overlay_is_burned_in_without_a_voiceover(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            clip = d / "c.mp4"
+            ff("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=3", "-pix_fmt", "yuv420p", str(clip))
+            ass = d / "t.ass"
+            ass.write_text(self.ASS, encoding="utf-8")
+            res = core.render([], None, d / "o.mp4", cuts=[{"file": str(clip), "start": 0, "dur": 2}],
+                              overlay_ass=str(ass), short_side=360)
+            self.assertIs(res["textAnimation"], True)
+            self.assertGreater((d / "o.mp4").stat().st_size, 0)
 
 
 import time

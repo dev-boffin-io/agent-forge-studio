@@ -109,9 +109,19 @@
   "voiceVolume": "+0%",
   "stockFootage": {
     "maxClipSeconds": 30,
-    "minClipSeconds": 3,
+    "minClipSeconds": 2,
     "maxClipMB": 60,
-    "orientation": ""
+    "orientation": "",
+    "maxClips": 90,
+    "perLine": 2,
+    "cutSeconds": 2.6
+  },
+  "textAnimation": {
+    "enabled": true,
+    "every": 2,
+    "maxSeconds": 3.2,
+    "maxWords": 6,
+    "llm": true
   },
   "music": {
     "enabled": true,

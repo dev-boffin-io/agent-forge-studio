@@ -87,6 +87,7 @@ class RenderReq(BaseModel):
     musicVolume: float | None = None # 0..1, default 0.12
     duckMusic: bool | None = None   # side-chain duck music under the voice (default true)
     fadeSeconds: float | None = None # music fade-in/out seconds (default 2)
+    overlayAss: str | None = None    # .ass file with animated on-screen text, burned into the picture
     # Legacy fields kept so the old contract still validates.
     script: str | None = None
     captions: str | None = None
@@ -211,6 +212,7 @@ def _render_job(req: RenderReq, update) -> dict:
             duck_music=req.duckMusic if req.duckMusic is not None else True,
             fade_seconds=req.fadeSeconds if req.fadeSeconds is not None else 2.0,
             cuts=[c.model_dump() for c in req.cuts] if req.cuts else None,
+            overlay_ass=req.overlayAss,
             on_progress=update, cancel=getattr(update, "cancelled", None),
         )
     except core.RenderError as e:

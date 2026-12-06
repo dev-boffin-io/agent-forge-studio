@@ -759,6 +759,57 @@ def normalize_cuts(raw: list[dict], total: float | None) -> tuple[list[dict], li
 
 
 # ---------------------------------------------------------------------------------------------
+# Animated on-screen text (ASS subtitles written by lib/kinetic-text.js), burned in with libass
+# ---------------------------------------------------------------------------------------------
+
+def _fc_families(lang: str) -> list[str]:
+    """Installed font families that cover `lang` (fontconfig); [] when fc-list is not available."""
+    if not shutil.which("fc-list"):
+        return []
+    try:
+        r = subprocess.run(["fc-list", f":lang={lang}", "family"], capture_output=True, text=True, timeout=15)
+    except Exception:
+        return []
+    seen: list[str] = []
+    for line in (r.stdout or "").splitlines():
+        for fam in line.split(","):
+            fam = fam.strip()
+            if fam and fam not in seen:
+                seen.append(fam)
+    return seen
+
+
+def prepare_overlay(ass_path: str | Path, tmpd: Path) -> tuple[Path | None, list[str]]:
+    """Copy the overlay file into `tmpd` with a font that really contains the narration's script.
+
+    Without such a font (Bengali, Hindi, Arabic ... need e.g. Noto) the text would be empty boxes, so the
+    overlay is skipped with a warning instead of ruining the video. Returns (file or None, warnings)."""
+    warnings: list[str] = []
+    src = Path(str(ass_path))
+    if not src.is_file():
+        return None, [f"overlay file not found, rendered without text animation: {src.name}"]
+    try:
+        text = src.read_text(encoding="utf-8")
+    except Exception as e:  # unreadable / not utf-8
+        return None, [f"overlay file unreadable, rendered without text animation: {e}"]
+    lang_m = re.search(r"^;\s*kinetic-lang:\s*(\S+)", text, re.M)
+    fonts_m = re.search(r"^;\s*kinetic-fonts:\s*(.+)$", text, re.M)
+    if lang_m and shutil.which("fc-list"):
+        lang = lang_m.group(1)
+        installed = _fc_families(lang)
+        wanted = [f.strip() for f in (fonts_m.group(1).split("|") if fonts_m else []) if f.strip()]
+        low = {f.lower(): f for f in installed}
+        choice = next((low[w.lower()] for w in wanted if w.lower() in low), None) or (installed[0] if installed else None)
+        if not choice:
+            return None, [f"no installed font covers '{lang}', rendered without text animation "
+                          f"(install one, e.g. fonts-noto-core on Debian/Termux proot)"]
+        text = re.sub(r"^(Style:\s*[^,]*,)([^,]*)", lambda m: m.group(1) + choice, text, flags=re.M)
+    dst = tmpd / "overlay.ass"
+    dst.write_text(text, encoding="utf-8")
+    return dst, warnings
+
+
+# ---------------------------------------------------------------------------------------------
 # Editor project renderer: layered timeline -> one MP4, chunked by clip boundaries
 # ---------------------------------------------------------------------------------------------
 
@@ -1120,9 +1171,12 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
            aspect: str | None = None, short_side: int | None = None,
            music: str | None = None, music_volume: float = 0.12,
            duck_music: bool = True, fade_seconds: float = 2.0,
-           cuts: list[dict] | None = None, on_progress=None, cancel=None) -> dict:
+           cuts: list[dict] | None = None, overlay_ass: str | None = None,
+           on_progress=None, cancel=None) -> dict:
     """Build the final MP4. `shots` is [{"file", "start", "end"}] (timeline hints); `cuts`
     ([{"file", "start", "dur"}], usually from plan() after an edit) replaces the automatic plan.
+
+    `overlay_ass` is an .ass file with animated on-screen text that is burned into the picture.
 
     on_progress(value 0..1, stage, detail) is called as the render advances; cancel() -> bool is
     polled between steps and while ffmpeg runs (a true value raises RenderError(status=499))."""
@@ -1193,22 +1247,44 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
             silent = tmpd / "video.mp4"
             _run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
                   "-c", "copy", str(silent)], "joining segments", cancel=cancel)
+            overlay_file = None
+            overlay_done = False
+            if overlay_ass:
+                overlay_file, overlay_warnings = prepare_overlay(overlay_ass, tmpd)
+                warnings += overlay_warnings
             if total:
                 report(0.92, "audio", "mixing voiceover" + (" and music" if music_file else ""))
 
-                def attach_audio(duck: bool) -> None:
+                def attach_audio(duck: bool, overlay: Path | None) -> None:
                     cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(silent), "-i", str(audio)]
                     if music_file:
                         cmd += ["-stream_loop", "-1", "-i", str(music_file)]
+                    # text animation needs one more video encode; without it the picture is copied untouched
+                    vcodec = (["-vf", f"ass=filename='{_ff_path(overlay)}'", "-c:v", "libx264", "-preset", PRESET,
+                               "-crf", CRF, "-pix_fmt", "yuv420p"] if overlay else ["-c:v", "copy"])
                     cmd += ["-filter_complex", build_audio_filter(
                                 total, music=bool(music_file), duck=duck,
                                 music_volume=music_volume, fade=fade_seconds),
-                            "-map", "0:v:0", "-map", "[a]", "-c:v", "copy",
+                            "-map", "0:v:0", "-map", "[a]", *vcodec,
                             "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}",
                             "-movflags", "+faststart", str(part)]
-                    _run(cmd, "adding the voiceover" + (" and music" if music_file else ""), cancel=cancel)
+                    _run(cmd, "adding the voiceover" + (" and music" if music_file else "")
+                         + (" and text animation" if overlay else ""), cancel=cancel)
+
+                def attach(duck: bool) -> bool:
+                    """Try with the text animation; if this ffmpeg cannot do it (no libass / bad file) render without."""
+                    if overlay_file:
+                        try:
+                            attach_audio(duck, overlay_file)
+                            return True
+                        except RenderError as e:
+                            if e.status == 499 or (e.returncode is not None and e.returncode < 0):
+                                raise
+                            warnings.append("text animation could not be burned in (ffmpeg without libass?); rendered without it")
+                    attach_audio(duck, None)
+                    return False
                 try:
-                    attach_audio(used_duck)
+                    overlay_done = attach(used_duck)
                 except RenderError as e:
                     # some old ffmpeg builds lack sidechaincompress — retry without ducking, but
                     # never for a killed process (that would just burn the same memory twice)
@@ -1217,10 +1293,26 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                         raise
                     used_duck = False
                     warnings.append("ffmpeg could not duck the music; mixed it without ducking")
-                    attach_audio(False)
+                    overlay_done = attach(False)
             else:
-                _run(["ffmpeg", "-y", "-v", "error", "-i", str(silent), "-c", "copy",
-                      "-movflags", "+faststart", str(part)], "finalising the video", cancel=cancel)
+                def attach_picture(overlay: Path | None) -> None:
+                    vcodec = (["-vf", f"ass=filename='{_ff_path(overlay)}'", "-c:v", "libx264", "-preset", PRESET,
+                               "-crf", CRF, "-pix_fmt", "yuv420p"] if overlay else ["-c:v", "copy"])
+                    _run(["ffmpeg", "-y", "-v", "error", "-i", str(silent), *vcodec,
+                          "-movflags", "+faststart", str(part)],
+                         "finalising the video" + (" and text animation" if overlay else ""), cancel=cancel)
+
+                if overlay_file:
+                    try:
+                        attach_picture(overlay_file)
+                        overlay_done = True
+                    except RenderError as e:
+                        if e.status == 499 or (e.returncode is not None and e.returncode < 0):
+                            raise
+                        warnings.append("text animation could not be burned in (ffmpeg without libass?); rendered without it")
+                        attach_picture(None)
+                else:
+                    attach_picture(None)
         if not part.exists() or part.stat().st_size == 0:
             raise RenderError("render produced no file")
         os.replace(part, out)
@@ -1237,6 +1329,6 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
         "cuts": [_public_cut(i, c, src_len) for i, c in enumerate(cuts)],
         "skipped": skipped, "missing": missing, "warnings": warnings,
         "music": str(music_file) if used_music else None,
-        "musicDucked": used_duck,
+        "musicDucked": used_duck, "textAnimation": bool(overlay_done),
         "originalAudioMuted": True, "stub": False,
     }
