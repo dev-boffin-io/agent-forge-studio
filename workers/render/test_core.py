@@ -118,6 +118,24 @@ class PureTests(unittest.TestCase):
         with self.assertRaises(core.RenderError):
             core.project_layout({"settings": {}, "tracks": [], "clips": []})
 
+    def test_project_text_ass_shapes_bengali_and_animates(self):
+        project = {
+            "settings": {"fps": 30, "aspect": "9:16", "width": 1080, "height": 1920},
+            "tracks": [{"id": "t", "type": "text", "volume": 1}],
+            "clips": [{
+                "id": "c1", "trackId": "t", "type": "text", "start": 0.5, "in": 0, "out": 2, "speed": 1,
+                "text": "মহাকাশ কীভাবে কাজ করে", "effects": {"animation": "wordPop", "bg": ""},
+            }],
+        }
+        layout = core.project_layout(project, 360)
+        ass = core.project_text_ass(layout)
+        self.assertIn("; kinetic-lang: bn", ass)
+        self.assertIn("PlayResX: 1080", ass)
+        self.assertIn("PlayResY: 1920", ass)
+        self.assertIn("Dialogue: 1,0:00:00.50,0:00:02.50", ass)
+        self.assertIn("\\k", ass)
+        self.assertNotRegex(ass, r":60\.")
+
     def test_hidden_audio_track_is_not_mixed(self):
         project = {
             "settings": {"fps": 24, "aspect": "16:9", "resolution": 360, "sampleRate": 44100},
@@ -280,6 +298,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((info["width"], info["height"]), (426, 240))
         self.assertAlmostEqual(info["duration"], 3.0, delta=0.2)
         self.assertGreaterEqual(res["chunks"], 3)
+        if HAVE_ASS:
+            self.assertTrue(res["textAnimation"])
         p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
                             "stream=codec_name", "-of", "json", str(out)], capture_output=True, text=True)
         self.assertEqual(json.loads(p.stdout)["streams"][0]["codec_name"], "aac")

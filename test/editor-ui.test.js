@@ -50,6 +50,12 @@ test('editor UI: render/export controls and progress are wired', () => {
   assert.match(editor, /function pollRender/);
 });
 
+test('editor UI: text clips expose the kinetic animation styles', () => {
+  assert.match(editor, /const TEXT_ANIMATIONS = \[/);
+  assert.match(editor, /data-fx="animation"/);
+  assert.match(editor, /fx\.animation/);
+});
+
 test('editor page: chat header opens the Editor (no Auto-Forge button), dock + Auto tab exist', () => {
   const fs = require('node:fs');
   const path = require('node:path');

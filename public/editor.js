@@ -14,6 +14,7 @@
   const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
   const LABEL_W = 132;
   const MIN_DUR = 0.05;
+  const TEXT_ANIMATIONS = ['pop', 'slideUp', 'slideSide', 'wordPop', 'typewriter', 'wipe', 'zoomBlur', 'stamp', 'bounce'];
 
   const S = {
     projects: [], project: null,
@@ -662,6 +663,11 @@
       const trackOpts = S.project.tracks.map((t) => `<option value="${esc(t.id)}"${t.id === clip.trackId ? ' selected' : ''}>${esc(t.name)} (${esc(t.type)})</option>`).join('');
       const textField = (clip.type === 'text' || clip.type === 'captions')
         ? `<label class="ed-field"><span>Text</span><textarea data-clip-field="text" spellcheck="false">${esc(clip.text || '')}</textarea></label>` : '';
+      const animationField = (clip.type === 'text' || clip.type === 'captions')
+        ? `<label class="ed-field"><span>Animation</span><select data-fx="animation">
+            <option value=""${!fx.animation ? ' selected' : ''}>none</option>
+            ${TEXT_ANIMATIONS.map((x) => `<option value="${x}"${fx.animation === x ? ' selected' : ''}>${x}</option>`).join('')}
+          </select></label>` : '';
       html += `<div class="ed-props-group">
         <h4>Selected clip · ${esc(clip.id)}</h4>
         <label class="ed-field"><span>Name</span><input type="text" data-clip-field="name" value="${escAttr(clip.name || '')}" /></label>
@@ -692,6 +698,7 @@
           <option value="right"${fx.align === 'right' ? ' selected' : ''}>right</option>
         </select></label>
         <label class="ed-field"><span>Background</span><input type="text" data-fx="bg" value="${escAttr(fx.bg || '')}" placeholder="rgba(0,0,0,.45)" /></label>
+        ${animationField}
       </div>
       <div class="ed-props-group">
         <h4>Transition in</h4>
@@ -1249,6 +1256,26 @@
     bx = clamp(bx, rect.x, rect.x + rect.w);
     const cy = clamp(y, rect.y + lh / 2, rect.y + rect.h - lh * (lines.length - 0.5));
     const totalH = lh * lines.length;
+    const anim = String(fx.animation || '');
+    const dur = Math.max(MIN_DUR, clipDur(clip));
+    const local = clamp(S.currentTime - Number(clip.start || 0), 0, dur);
+    const t = clamp(local / 0.45, 0, 1);
+    const e = 1 - Math.pow(1 - t, 3);
+    let alpha = anim ? clamp((dur - local) / 0.25, 0, 1) : 1;
+    let scale = 1, dx = 0, dy = 0, rot = 0;
+    if (anim === 'pop') scale = 0.4 + 0.6 * e;
+    else if (anim === 'slideUp') dy = 70 * (1 - e);
+    else if (anim === 'slideSide') dx = (rect.w * 0.45) * (1 - e) * (clip.id && clip.id.length % 2 ? 1 : -1);
+    else if (anim === 'zoomBlur') scale = 1.5 - 0.5 * e;
+    else if (anim === 'stamp') { scale = 2.6 - 1.6 * e; rot = (-6 + 3 * e) * Math.PI / 180; }
+    else if (anim === 'bounce') dy = -260 * (1 - e) * rect.scale;
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.translate(x, cy);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    ctx.translate(-x, -cy);
+    ctx.globalAlpha *= alpha;
     if (fx.bg !== '' ) {
       ctx.fillStyle = fx.bg || 'rgba(0,0,0,0.45)';
       ctx.fillRect(bx - pad, cy - totalH / 2 - pad * 0.45, maxW + pad * 2, totalH + pad * 0.9);
@@ -1256,8 +1283,9 @@
     ctx.fillStyle = color;
     ctx.shadowColor = 'rgba(0,0,0,.65)';
     ctx.shadowBlur = Math.max(2, size * 0.08);
-    lines.forEach((line, i) => ctx.fillText(line, x, cy - totalH / 2 + lh / 2 + i * lh));
+    lines.forEach((line, i) => ctx.fillText(line, x + dx, cy - totalH / 2 + lh / 2 + i * lh + dy));
     ctx.shadowBlur = 0;
+    ctx.restore();
   }
 
   function play() {

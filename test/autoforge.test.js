@@ -339,3 +339,28 @@ test('autoforge-editor: lays cuts, voice, music and a title out as a real projec
   assert.ok(o.clips.some((c) => c.trackId === 'music' && c.volume === 0.1));
   assert.ok(o.clips.some((c) => c.trackId === 'text' && c.text === 'Big Title'));
 });
+
+test('autoforge-editor: kinetic overlays become animated Editor text clips', () => {
+  const made = [];
+  const { buildEditorProject } = require('../lib/autoforge-editor');
+  buildEditorProject({
+    idea: 'x', slug: 'x', script: '# Title',
+    plan: { cuts: [{ file: 'a.mp4', start: 0, dur: 4 }], total: 4, fps: 30 },
+    audio: 'v.mp3', voiceDuration: 4,
+    overlays: [
+      { start: 0.2, end: 2.4, text: 'মহাকাশ কীভাবে কাজ করে', style: 'wordPop' },
+      { start: 2.5, end: 4.0, text: 'সূর্য থেকে আলো', style: 'stamp' },
+    ],
+    projects: { create: (o) => { made.push(o); return { id: o.id }; } },
+  });
+  const o = made[0];
+  const text = o.clips.filter((c) => c.trackId === 'text');
+  assert.equal(text.length, 2);
+  assert.deepEqual(text.map((c) => [c.text, c.start, c.out]), [
+    ['মহাকাশ কীভাবে কাজ করে', 0.2, 2.2],
+    ['সূর্য থেকে আলো', 2.5, 1.5],
+  ]);
+  assert.deepEqual(text.map((c) => c.effects.animation), ['wordPop', 'stamp']);
+  assert.ok(text.every((c) => c.effects.bg === ''));
+  assert.ok(!text.some((c) => c.text === 'Title'), 'the title card is replaced by the hook phrase');
+});

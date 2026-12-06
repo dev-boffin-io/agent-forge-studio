@@ -809,6 +809,211 @@ def prepare_overlay(ass_path: str | Path, tmpd: Path) -> tuple[Path | None, list
     return dst, warnings
 
 
+# Editor text clips are rendered through libass too: drawtext cannot shape Bengali, Devanagari,
+# Arabic ... and it has no animation. The ASS file is burned in once after the chunks are joined.
+
+_ASS_SCRIPTS = (
+    ("bengali", re.compile(r"[\u0980-\u09FF]"), "bn",
+     ("Noto Sans Bengali", "Hind Siliguri", "Kalpurush", "Siyam Rupali", "Lohit Bengali"), True, False),
+    ("devanagari", re.compile(r"[\u0900-\u097F]"), "hi",
+     ("Noto Sans Devanagari", "Hind", "Lohit Devanagari"), True, False),
+    ("tamil", re.compile(r"[\u0B80-\u0BFF]"), "ta",
+     ("Noto Sans Tamil", "Lohit Tamil"), True, False),
+    ("arabic", re.compile(r"[\u0600-\u06FF\u0750-\u077F]"), "ar",
+     ("Noto Sans Arabic", "Noto Naskh Arabic", "DejaVu Sans"), True, True),
+    ("hebrew", re.compile(r"[\u0590-\u05FF]"), "he",
+     ("Noto Sans Hebrew", "DejaVu Sans"), True, True),
+    ("thai", re.compile(r"[\u0E00-\u0E7F]"), "th",
+     ("Noto Sans Thai", "Loma"), True, False),
+    ("cjk", re.compile(r"[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]"), "ja",
+     ("Noto Sans CJK JP", "Noto Sans CJK SC", "WenQuanYi Zen Hei"), False, False),
+    ("cyrillic", re.compile(r"[\u0400-\u04FF]"), "ru",
+     ("Noto Sans", "DejaVu Sans"), False, False),
+)
+_ASS_LATIN = ("latin", None, "en", ("Noto Sans", "DejaVu Sans", "Arial"), False, False)
+_ASS_ANIMATIONS = {"pop", "slideUp", "slideSide", "wordPop", "typewriter", "wipe", "zoomBlur", "stamp", "bounce"}
+_ASS_SIZE_FRACTION = {
+    "pop": 0.095, "zoomBlur": 0.09, "stamp": 0.12, "bounce": 0.085,
+    "wordPop": 0.08, "typewriter": 0.075, "slideUp": 0.075, "slideSide": 0.075, "wipe": 0.075,
+}
+_ASS_ACCENTS = ("&H00D7FF", "&HFFE600", "&H66FF99", "&HB36BFF", "&H4DA6FF")
+
+
+def _project_script(text: str) -> dict:
+    """Dominant script of the text (same blocks/fonts as lib/kinetic-text.js)."""
+    t = str(text or "")
+    best = None
+    best_n = 0
+    for sid, rx, lang, fonts, complex_, rtl in _ASS_SCRIPTS:
+        n = len(rx.findall(t)) if rx else 0
+        if n > best_n:
+            best = {"id": sid, "lang": lang, "fonts": tuple(fonts), "complex": complex_, "rtl": rtl}
+            best_n = n
+    latin_n = len(re.findall(r"[A-Za-z]", t))
+    if best and best_n >= max(2, latin_n * 0.5):
+        return best
+    sid, _rx, lang, fonts, complex_, rtl = _ASS_LATIN
+    return {"id": sid, "lang": lang, "fonts": tuple(fonts), "complex": complex_, "rtl": rtl}
+
+
+def _ass_escape(text: str) -> str:
+    return str(text).replace("\\", "").replace("{", "").replace("}", "").replace("\r\n", "\n").replace("\n", "\\N")
+
+
+def _ass_time(sec) -> str:
+    ticks = max(0, int(round(_number(sec) * 100)))
+    h, ticks = divmod(ticks, 360000)
+    m, ticks = divmod(ticks, 6000)
+    s, cs = divmod(ticks, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _ass_color(value, fallback: str) -> str:
+    raw = str(value or "").strip()
+    if _TEXT_COLORS.match(raw):
+        r, g, b = (int(raw[i:i + 2], 16) for i in (1, 3, 5))
+        return f"&H00{b:02X}{g:02X}{r:02X}"
+    m = re.match(r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$", raw, re.I)
+    if m:
+        r, g, b = (max(0, min(255, int(m.group(i)))) for i in (1, 2, 3))
+        alpha = 0 if m.group(4) is None else round((1 - max(0.0, min(1.0, _number(m.group(4), 1.0)))) * 255)
+        return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
+    return fallback
+
+
+def _fit_ass_size(text: str, base: int, frame_w: int) -> int:
+    chars = max(1, len(text))
+    max_size = (frame_w * 0.86 * 2) / (chars * 0.62)
+    return int(round(max(base * 0.55, min(base, max_size))))
+
+
+def _ass_style(name: str, font: str, size: int, primary: str, secondary: str, back: str,
+               border: int, outline: int, shadow: int) -> str:
+    return (f"Style: {name},{font},{size},{primary},{secondary},&H00101010,{back},-1,0,0,0,"
+            f"100,100,0,0,{border},{outline},{shadow},5,40,40,40,1")
+
+
+def project_text_ass(layout: dict, clips: list[dict] | None = None) -> str | None:
+    """Build a libass file for the Editor's text/captions clips (shaping + animation)."""
+    chosen = [c for c in (clips if clips is not None else (layout.get("clips") or []))
+              if c.get("type") == "text" and not c.get("hidden") and str(c.get("text") or "").strip()]
+    if not chosen:
+        return None
+    settings = layout.get("settings") if isinstance(layout.get("settings"), dict) else {}
+    design_w = max(16, int(_number(settings.get("width"), 1920)))
+    design_h = max(16, int(_number(settings.get("height"), 1080)))
+    script = _project_script(" ".join(str(c.get("text") or "") for c in chosen))
+    font = script["fonts"][0]
+    styles, events = [], []
+    for i, clip in enumerate(chosen):
+        fx = clip.get("effects") if isinstance(clip.get("effects"), dict) else {}
+        start = max(0.0, _number(clip.get("start")))
+        end = _number(clip.get("end"), start + _number(clip.get("duration")))
+        dur = end - start
+        if dur <= 0:
+            continue
+        text = str(clip.get("text") or "").replace("\r\n", "\n").strip()
+        anim = str(fx.get("animation") or "").strip()
+        if anim not in _ASS_ANIMATIONS:
+            anim = ""
+        if anim == "typewriter" and script["complex"]:
+            anim = "wordPop"
+        if anim == "wipe" and script["rtl"]:
+            anim = "slideUp"
+        if fx.get("fontSize") not in (None, ""):
+            base = int(round(_number(fx.get("fontSize"), round(design_h / 13))))
+        else:
+            base = int(round(design_h * _ASS_SIZE_FRACTION.get(anim, 1.0 / 13.0)))
+        size = max(8, min(400, _fit_ass_size(text, max(8, base), design_w)))
+        secondary = "&HFF000000" if anim in ("wordPop", "typewriter") else "&H00000000"
+        primary = _ass_color(fx.get("color"), "&H00FFFFFF")
+        has_bg = fx.get("bg") != ""
+        back = _ass_color(fx.get("bg") or "rgba(0,0,0,0.45)", "&H8C000000")
+        border = 3 if has_bg else 1
+        outline = 3 if has_bg else max(2, round(size * 0.04))
+        shadow = 0 if has_bg else 1
+        styles.append(_ass_style(f"T{i}", font, size, primary, secondary, back, border, outline, shadow))
+
+        x = _number(fx.get("x"), design_w / 2)
+        y = _number(fx.get("y"), design_h * 0.84)
+        align = fx.get("align") if fx.get("align") in ("left", "right") else "center"
+        an = 4 if align == "left" else 6 if align == "right" else 5
+        tags = [f"\\an{an}", f"\\pos({round(x)},{round(y)})"]
+        d_ms = max(1, round(dur * 1000))
+        fin = min(450, round(d_ms * 0.25))
+        fout = min(300, round(d_ms * 0.2))
+        words = [w for w in re.split(r"\s+", text) if w]
+        body = _ass_escape(text)
+        if anim == "pop":
+            tags += ["\\fscx40", "\\fscy40", "\\alpha&HFF&",
+                     "\\t(0,160,\\fscx112\\fscy112\\alpha&H00&)", "\\t(160,300,\\fscx100\\fscy100)"]
+        elif anim == "slideUp":
+            tags += [f"\\move({round(x)},{round(y + 70)},{round(x)},{round(y)},0,380)", f"\\fad({fin},{fout})"]
+        elif anim == "slideSide":
+            off = -round(design_w * 0.3) if i % 2 == 0 else design_w + round(design_w * 0.3)
+            tags += [f"\\move({off},{round(y)},{round(x)},{round(y)},0,420)", f"\\fad(0,{fout})"]
+        elif anim == "zoomBlur":
+            tags += ["\\fscx150", "\\fscy150", "\\blur14", "\\alpha&HFF&",
+                     "\\t(0,520,\\fscx100\\fscy100\\blur0\\alpha&H00&)", f"\\fad(0,{fout})"]
+        elif anim == "stamp":
+            tags += ["\\fscx260", "\\fscy260", "\\frz-6", "\\alpha&HFF&",
+                     f"\\1c{_ASS_ACCENTS[i % len(_ASS_ACCENTS)]}",
+                     "\\t(0,130,\\fscx100\\fscy100\\alpha&H00&)", "\\t(130,260,\\frz-3)", f"\\fad(0,{fout})"]
+        elif anim == "bounce":
+            tags += [f"\\move({round(x)},{round(y - 260)},{round(x)},{round(y)},0,260)",
+                     "\\t(260,380,\\fscx108\\fscy92)", "\\t(380,500,\\fscx100\\fscy100)", f"\\fad(0,{fout})"]
+        elif anim == "wipe":
+            half = round(design_w * 0.45)
+            tags += [f"\\clip({round(x) - half},0,{round(x) - half},{design_h})",
+                     f"\\t(0,500,\\clip({round(x) - half},0,{round(x) + half},{design_h}))", f"\\fad(0,{fout})"]
+        elif anim == "typewriter":
+            chars = list(text)
+            per = max(2, min(9, int((min(dur * 0.6, 1.8) * 100) / max(1, len(chars)))))
+            tags.append(f"\\fad(0,{fout})")
+            body = "".join(f"{{\\k{per}}}{_ass_escape(ch)}" for ch in chars)
+        elif anim == "wordPop":
+            per = max(8, min(45, int((min(dur * 0.65, 2.2) * 100) / max(1, len(words)))))
+            tags.append(f"\\fad(0,{fout})")
+            body = " ".join(f"{{\\k{per}}}{_ass_escape(w)}" for w in words)
+        elif fx.get("opacity") is not None:
+            alpha = round((1 - max(0.0, min(1.0, _number(fx.get("opacity"), 1.0)))) * 255)
+            tags.append(f"\\alpha&H{alpha:02X}&")
+        events.append(f"Dialogue: 1,{_ass_time(start)},{_ass_time(end)},T{i},,0,0,0,,{{{''.join(tags)}}}{body}")
+    if not events:
+        return None
+    header = [
+        "[Script Info]",
+        "; Generated by agent-forge-studio / Editor text clips",
+        f"; kinetic-lang: {script['lang']}",
+        f"; kinetic-fonts: {'|'.join(script['fonts'])}",
+        "ScriptType: v4.00+",
+        f"PlayResX: {design_w}",
+        f"PlayResY: {design_h}",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
+        *styles,
+        "",
+        "[Events]",
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+        *events,
+    ]
+    return "\n".join(header) + "\n"
+
+
+@functools.lru_cache(maxsize=1)
+def _has_ass_filter() -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, timeout=15)
+    except Exception:
+        return False
+    return r.returncode == 0 and re.search(r"^\s*\S+\s+ass\s+", r.stdout or "", re.M) is not None
+
+
 # ---------------------------------------------------------------------------------------------
 # Editor project renderer: layered timeline -> one MP4, chunked by clip boundaries
 # ---------------------------------------------------------------------------------------------
@@ -1024,8 +1229,10 @@ def _render_project_chunk(layout: dict, start_frame: int, end_frame: int, out: P
            "-i", f"color=c=black:s={w}x{h}:r={fps}:d={dur:.6f}"]
     filters = ["[0:v]format=yuv420p[base]"]
     base = "base"
+    text_overlay = bool(layout.get("_text_overlay"))
     visual = [c for c in layout["clips"]
-              if c["type"] in _VISUAL and c["start"] < end - 1e-6 and c["end"] > start + 1e-6]
+              if c["type"] in _VISUAL and c["start"] < end - 1e-6 and c["end"] > start + 1e-6
+              and not (text_overlay and c["type"] == "text")]
     visual.sort(key=lambda c: (c["order"], c["start"], c.get("id") or ""))
     idx = 1
     for clip in visual:
@@ -1125,6 +1332,23 @@ def render_project(project: dict, out: str | Path, short_side: int | None = None
         with tempfile.TemporaryDirectory(prefix="ytforge-project-") as tmp:
             tmpd = Path(tmp)
             layout["_tmp"] = str(tmpd)
+            text_clips = [c for c in layout["clips"] if c["type"] == "text" and not c.get("hidden")]
+            if text_clips:
+                if _has_ass_filter():
+                    try:
+                        ass_text = project_text_ass(layout, text_clips)
+                        if ass_text:
+                            ass_src = tmpd / "project-text.ass"
+                            ass_src.write_text(ass_text, encoding="utf-8")
+                            overlay, overlay_warnings = prepare_overlay(ass_src, tmpd)
+                            warnings += overlay_warnings
+                            if overlay:
+                                layout["_text_overlay"] = str(overlay)
+                    except Exception as e:
+                        warnings.append(f"text clips fell back to drawtext: {e}")
+                else:
+                    warnings.append("ffmpeg has no libass/ass filter; text clips use drawtext "
+                                    "(complex scripts such as Bengali may not shape correctly)")
             chunks = _chunk_frames(layout)
             parts = []
             for i, (a, b) in enumerate(chunks):
@@ -1148,10 +1372,20 @@ def render_project(project: dict, out: str | Path, short_side: int | None = None
             warnings += _render_project_audio(layout, audio, cancel=cancel)
             check()
             report(0.94, "finalising", "muxing video and audio")
-            _run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(audio),
-                  "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
-                  "-b:a", "192k", "-t", f"{layout['duration']:.6f}", "-movflags", "+faststart",
-                  str(part)], "finalising project render", cancel=cancel)
+            text_overlay = layout.get("_text_overlay")
+            if text_overlay:
+                _run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(audio),
+                      "-map", "0:v:0", "-map", "1:a:0",
+                      "-vf", f"ass=filename='{_ff_path(text_overlay)}'",
+                      "-c:v", "libx264", "-preset", PRESET, "-crf", CRF, "-pix_fmt", "yuv420p",
+                      "-c:a", "aac", "-b:a", "192k", "-t", f"{layout['duration']:.6f}",
+                      "-movflags", "+faststart", str(part)],
+                     "finalising project render with text animation", cancel=cancel)
+            else:
+                _run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(audio),
+                      "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+                      "-b:a", "192k", "-t", f"{layout['duration']:.6f}", "-movflags", "+faststart",
+                      str(part)], "finalising project render", cancel=cancel)
         if not part.exists() or part.stat().st_size == 0:
             raise RenderError("render produced no file")
         os.replace(part, out)
@@ -1163,7 +1397,8 @@ def render_project(project: dict, out: str | Path, short_side: int | None = None
         "video": str(out), "duration": round(final.get("duration") or layout["duration"], 3),
         "aspect": layout["aspect"], "width": layout["width"], "height": layout["height"],
         "fps": layout["fps"], "chunks": len(_chunk_frames(layout)),
-        "warnings": warnings, "originalAudioMuted": True, "stub": False,
+        "warnings": warnings, "textAnimation": bool(layout.get("_text_overlay")),
+        "originalAudioMuted": True, "stub": False,
     }
 
 
