@@ -38,7 +38,8 @@
   "workers": {
     "tts": "http://127.0.0.1:8101",
     "render": "http://127.0.0.1:8102",
-    "captions": "http://127.0.0.1:8103"
+    "captions": "http://127.0.0.1:8103",
+    "graphics": "http://127.0.0.1:8104"
   },
   "wan2gp": {
     "url": "http://127.0.0.1:8000/mcp",

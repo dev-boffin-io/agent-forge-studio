@@ -4,6 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fm = require('../lib/footage-match');
 
+const { spawnSync } = require('node:child_process');
+const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+
 test('timeLines: frame-snapped, contiguous, covers the whole voiceover', () => {
   const t = fm.timeLines(['One short.', 'A much longer second sentence here.', 'Third.'], 10, { fps: 30 });
   assert.equal(t[0].startFrame, 0);
@@ -37,7 +40,7 @@ test('matchFootage: best clip by metadata, cuts add up to the voiceover, never e
   assert.equal(r.report.method, 'metadata');
 });
 
-test('vision pick chooses the frame window', async () => {
+test('vision pick chooses the frame window', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-'));
   const { execSync } = require('node:child_process');

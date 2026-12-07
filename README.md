@@ -217,13 +217,14 @@ or hitting the wait timeout cancels the job on the server; if a job was left stu
 
 ## Video creation (Auto-Forge) — workers
 
-Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH
+Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH (a fourth, optional **graphics** worker makes vector images / GIFs — see below)
 (`pkg install ffmpeg` on Termux, `apt install ffmpeg` on Debian).
 
 ```bash
 cd workers/tts      && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8101
 cd workers/render   && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8102
 cd workers/captions && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8103
+cd workers/graphics && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8104   # optional
 ```
 
 - **Voice / languages** — each sentence's language is detected from its script and spoken with a
@@ -261,6 +262,22 @@ cd workers/captions && pip install -r requirements.txt && uvicorn main:app --hos
   `captions_start` + `captions_status` (or `render_start` + `render_status` for video) instead of the
   wait tools: renders and captions now run as background jobs polled by short HTTP requests, so no
   single request stays open for an hour.
+- **Graphics (vector images, PNG/JPG/WEBP, GIF)** — the optional graphics worker (`:8104`) backs three tools:
+  `graphics_render` (wait for the result), `graphics_start` + `graphics_status` (background job). The source is exactly
+  one of `svg` (markup the agent writes), `shapes` (a small JSON scene: rect/circle/ellipse/line/polygon/polyline/path/text
+  with solid or linear-gradient fills), `file` (an `.svg` or image to convert) or `frames` (SVG/image list for an animation).
+  `format` is `svg`, `png`, `jpg`/`jpeg`, `webp` or `gif` (default: from the `out` extension, else png); `width`/`height`/`scale`
+  resize, `background` fills transparency for JPG, `quality` tunes JPG/WEBP. The source `.svg` is kept next to every raster so
+  it can be edited and re-rendered. **Animation:** an `svg` with `{{t}}` (0..1), `{{i}}`, `{{n}}` or an expression such as
+  `rotate({{t*360}} 50 50)` / `{{50+20*sin(t*2*pi)}}` becomes one frame per step of an animated GIF/WEBP
+  (`fps` 1–30, `duration` or `frameCount`, `loop`, `transparent`). SVG is checked before rendering — scripts, `<!DOCTYPE>`,
+  event handlers and external links (anything except `#id` / `data:` URIs) are rejected.
+  Renderers are tried in order: `cairosvg` → `rsvg-convert` → `inkscape` → ImageMagick → a tiny built-in Pillow renderer
+  (basic shapes + text only; the result lists `warnings` for paths/gradients/transforms it skipped). `GET /health` shows what was
+  found. For Bengali text install a Bengali font (`pkg install fontconfig-utils` + Noto Sans Bengali, or set `YT_GRAPHICS_FONT`
+  for the fallback renderer). Knobs: `YT_GRAPHICS_RENDERER` (force one), `YT_GRAPHICS_JOBS` (default 2), `YT_GRAPHICS_MAX_PX`
+  (4096), `YT_GRAPHICS_MAX_FRAMES` (300), `YT_GRAPHICS_TIMEOUT`, `YT_GRAPHICS_OUT_DIR`; Studio config: `workers.graphics`,
+  `graphicsTimeoutMs`. Tests: `cd workers/graphics && python -m unittest test_core test_api`.
 - **Live progress, timeline review and cancel** — the render worker reports `stage` / `detail` /
   `progress` (probing → encoding `segment 12/48` → joining → audio → done) and the Auto-Forge panel
   shows it as a bar. Start Auto-Forge and answer OK to *“Pause before the render so you can edit the

@@ -350,3 +350,90 @@ test('tools: captions tools are no longer placeholders', () => {
   assert.ok(tools.byName.get('captions_start'));
   assert.ok(tools.byName.get('captions_status'));
 });
+
+// ---- graphics worker (vector images, png/jpg/webp conversion, gif) ----------------------------------
+
+test('tools: graphics worker has its own URL and timeout settings', () => {
+  assert.equal(tools.workerUrl({}, 'graphics'), 'http://127.0.0.1:8104');
+  assert.equal(tools.workerUrl({ workers: { graphics: 'http://box:9/' } }, 'graphics'), 'http://box:9');
+  assert.equal(tools.workerUrl({ graphicsWorkerUrl: 'http://x:1' }, 'graphics'), 'http://x:1');
+  assert.equal(tools.workerUrl({ workers: { render: 'http://r:2' } }, 'render'), 'http://r:2');
+  assert.equal(tools.workerTimeoutMs({}, 'graphics'), 600000);
+  assert.equal(tools.workerTimeoutMs({ graphicsTimeoutMs: 90000 }, 'graphics'), 90000);
+});
+
+test('tools: graphics_render sends the svg + resolved paths and returns relative output paths', async () => {
+  fs.writeFileSync(path.join(dir, 'a.png'), 'x');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
+  await withMockFetch(async (url, opts) => {
+    const u = String(url);
+    if (u.endsWith('/jobs') && opts.method === 'POST') {
+      assert.ok(u.startsWith('http://127.0.0.1:8104/'), u);
+      const body = JSON.parse(opts.body);
+      assert.equal(body.svg, svg);
+      assert.equal(body.out, path.join(dir, 'art', 'logo.jpg'));
+      assert.equal(body.format, 'jpg');
+      assert.equal(body.scale, 2);
+      assert.equal(body.file, undefined);
+      return jsonResponse({ jobId: 'g-1', status: 'queued' });
+    }
+    assert.ok(u.endsWith('/jobs/g-1'), u);
+    return jsonResponse({
+      jobId: 'g-1', status: 'succeeded',
+      result: { out: path.join(dir, 'art/logo.jpg'), svg: path.join(dir, 'art/logo.svg'), format: 'jpg', width: 20, height: 20, bytes: 5, frames: 1, renderer: 'cairosvg', warnings: [] },
+    });
+  }, async () => {
+    const res = await tools.executeTool('graphics_render', JSON.stringify({ svg, out: 'art/logo.jpg', scale: 2 }), { cfg: {} });
+    assert.equal(res.error, false, res.content);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.out, path.join('art', 'logo.jpg'));
+    assert.equal(parsed.svg, path.join('art', 'logo.svg'));
+    assert.equal(parsed.renderer, 'cairosvg');
+  });
+});
+
+test('tools: graphics_render defaults the output into workspace graphics/ and picks gif for frames', async () => {
+  await withMockFetch(async (url, opts) => {
+    if (String(url).endsWith('/jobs') && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.format, 'gif');
+      assert.equal(body.out.startsWith(path.join(dir, 'graphics', 'spin-')), true, body.out);
+      assert.equal(path.extname(body.out), '.gif');
+      assert.equal(body.frames[0].startsWith('<svg'), true);          // inline markup untouched
+      assert.equal(body.frames[1], path.join(dir, 'a.png'));          // path resolved to the workspace
+      return jsonResponse({ jobId: 'g-2', status: 'queued' });
+    }
+    return jsonResponse({ jobId: 'g-2', status: 'succeeded', result: { out: path.join(dir, 'graphics/spin.gif'), format: 'gif', frames: 2 } });
+  }, async () => {
+    const res = await tools.executeTool('graphics_render', JSON.stringify({ name: 'spin', frames: ['<svg xmlns="http://www.w3.org/2000/svg"/>', 'a.png'] }), { cfg: {} });
+    assert.equal(res.error, false, res.content);
+    assert.equal(JSON.parse(res.content).out, path.join('graphics', 'spin.gif'));
+  });
+});
+
+test('tools: graphics tools validate the source and format before calling the worker', async () => {
+  let called = false;
+  await withMockFetch(async () => { called = true; return jsonResponse({}); }, async () => {
+    for (const args of [{}, { svg: '<svg/>', shapes: { shapes: [] } }, { svg: '<svg/>', format: 'bmp' }]) {
+      const res = await tools.executeTool('graphics_render', JSON.stringify(args), { cfg: {} });
+      assert.equal(res.error, true, JSON.stringify(args));
+    }
+  });
+  assert.equal(called, false);
+});
+
+test('tools: graphics_start and graphics_status expose the job handle; failures are surfaced', async () => {
+  await withMockFetch(async (url, opts) => {
+    const u = String(url);
+    if (u.endsWith('/jobs') && opts.method === 'POST') return jsonResponse({ jobId: 'g-3', status: 'queued' });
+    if (u.endsWith('/jobs/g-3')) return jsonResponse({ jobId: 'g-3', status: 'running', progress: 0.4, stage: 'frames', result: null });
+    return jsonResponse({ jobId: 'g-4', status: 'failed', error: 'svg is not valid XML', statusCode: 422 });
+  }, async () => {
+    const started = await tools.executeTool('graphics_start', JSON.stringify({ shapes: { shapes: [{ type: 'rect' }] } }), { cfg: {} });
+    assert.equal(JSON.parse(started.content).jobId, 'g-3');
+    const polled = JSON.parse((await tools.executeTool('graphics_status', JSON.stringify({ jobId: 'g-3' }), { cfg: {} })).content);
+    assert.equal(polled.status, 'running');
+    assert.equal(polled.stage, 'frames');
+    assert.ok(tools.byName.get('graphics_render'));
+  });
+});

@@ -4,17 +4,19 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execSync, spawnSync } = require('node:child_process');
 const tw = require('../lib/tempwork');
 const project = require('../lib/project');
 const renderWatch = require('../lib/render-watch');
 const platform = require('../lib/platform-tools');
 
+const hasFfmpeg = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+
 function mkClip(dir, name, color) {
   execSync(`ffmpeg -y -v error -f lavfi -i color=c=${color}:s=320x180:d=5:r=30 -pix_fmt yuv420p ${path.join(dir, name)}`);
 }
 
-test('footage_match(apply) places frame-snapped clips directly in the editor project', async () => {
+test('footage_match(apply) places frame-snapped clips directly in the editor project', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
   const p = project.create({ name: 'flow', settings: { mode: 'direct' } });
   const t = tw.forProject(p.id);
   mkClip(t.footageDir, 'city.mp4', 'red');

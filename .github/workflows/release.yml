@@ -26,6 +26,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm run check
       - run: npm run lint
       - run: npm test
@@ -52,6 +53,11 @@ jobs:
         run: |
           pip install -r requirements.txt httpx
           python -m unittest test_api
+      - name: graphics worker
+        working-directory: workers/graphics
+        run: |
+          pip install -r requirements.txt httpx
+          python -m unittest test_core test_api
 
   build:
     needs: [check, workers]
