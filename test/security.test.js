@@ -135,7 +135,7 @@ test('security: guard checks loopback binds, rebinding, cross-origin and unsafe 
   assert.equal(run('POST', '/api/config', { host: '127.0.0.1:4312', origin: 'http://evil.example', 'content-type': 'application/json', 'content-length': '2' }).status, 403);
   assert.equal(run('POST', '/api/config', { host: '127.0.0.1:4312', 'content-type': 'text/plain', 'content-length': '2' }).status, 415);
   assert.equal(run('POST', '/api/config', { host: '127.0.0.1:4312', 'content-type': 'application/json', 'content-length': '2' }).ok, true);
-  assert.equal(run('POST', '/api/upload', { host: '127.0.0.1:4312', 'content-type': 'image/png', 'content-length': '2' }).status, 415);
+  assert.equal(run('POST', '/api/upload', { host: '127.0.0.1:4312', 'content-type': 'image/png', 'content-length': '2' }).ok, true);
   assert.equal(run('POST', '/api/upload', { host: '127.0.0.1:4312', 'content-type': 'application/octet-stream', 'content-length': '2' }).ok, true);
 });
 

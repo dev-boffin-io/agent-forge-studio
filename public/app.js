@@ -325,14 +325,15 @@ async function loadSessions() {
   for (const s of sessions) {
     const li = document.createElement('li');
     li.className = s.id === state.sessionId ? 'active' : '';
+    const whenHtml = s.running ? '<b style="color:var(--amber)">● running</b>' : escapeHtml(ago(s.updatedAt) + ' ago');
     li.innerHTML =
       `<div class="top"><span class="title">${escapeHtml(s.title)}</span><span class="del" title="Delete">✕</span></div>` +
-      `<div class="meta"><span class="agent-badge ${escapeHtml(s.agent)}">${escapeHtml(s.agent)}</span><span>${s.running ? '<b style="color:var(--amber)">● running</b>' : ago(s.updatedAt) + ' ago'}</span><span>${s.messageCount} msgs</span></div>`;
+      `<div class="meta"><span class="agent-badge ${escapeHtml(s.agent)}">${escapeHtml(s.agent)}</span><span>${whenHtml}</span><span>${Number(s.messageCount)} msgs</span></div>`;
     li.addEventListener('click', () => { closePanels(); openSession(s.id); });
     li.querySelector('.del').addEventListener('click', async (e) => {
       e.stopPropagation();
       if (!confirm(`Delete session "${s.title}"?`)) return;
-      await api(`/api/sessions/${s.id}`, { method: 'DELETE' });
+      await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
       if (state.sessionId === s.id) newSession();
       loadSessions();
     });
@@ -374,7 +375,7 @@ function addHint() {
 
 async function openSession(id) {
   if (state.streaming) return;
-  const s = await api(`/api/sessions/${id}`);
+  const s = await api(`/api/sessions/${encodeURIComponent(id)}`);
   state.sessionId = s.id;
   if (state.agents.some((a) => a.name === s.agent)) $('agent').value = s.agent;
   if (s.model) { const opt = [...$('model').options].find((o) => o.value === s.model); if (opt) $('model').value = s.model; }
@@ -386,7 +387,7 @@ async function openSession(id) {
   else $('metricsBadge').hidden = true;
   try { localStorage.setItem('lastSession:' + state.workDir, s.id); } catch { /* ignore */ }
   await loadSessions();
-  if (s.running && !state.streaming) startStream((signal) => fetch(`/api/sessions/${s.id}/attach`, { signal }));
+  if (s.running && !state.streaming) startStream((signal) => fetch(`/api/sessions/${encodeURIComponent(s.id)}/attach`, { signal }));
 }
 
 const RENDER_WINDOW = 60;    // messages drawn at once; older ones are one click away (long sessions froze the page otherwise)
@@ -461,14 +462,14 @@ function renderTodos(todos) {
 
 async function forkSession() {
   if (!state.sessionId) return;
-  const s = await api(`/api/sessions/${state.sessionId}/fork`, { method: 'POST', body: '{}' });
+  const s = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/fork`, { method: 'POST', body: '{}' });
   await openSession(s.id);
 }
 
 async function undoRedo(kind) {
   if (!state.sessionId || state.streaming) return;
   try {
-    const r = await api(`/api/sessions/${state.sessionId}/${kind}`, { method: 'POST', body: '{}' });
+    const r = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/${encodeURIComponent(kind)}`, { method: 'POST', body: '{}' });
     await openSession(state.sessionId);
     await loadTree();
     if (kind === 'undo') {
@@ -482,7 +483,7 @@ async function compactSession() {
   if (!state.sessionId || state.streaming) return;
   setStatus('compacting…', 'busy');
   try {
-    const r = await api(`/api/sessions/${state.sessionId}/compact`, { method: 'POST', body: '{}' });
+    const r = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/compact`, { method: 'POST', body: '{}' });
     setStatus(r.summarized ? 'compacted' : `pruned ${r.pruned} outputs`, 'ok');
     await openSession(state.sessionId);
   } catch (err) { setStatus('compact failed', 'err'); alert(err.message); }
@@ -901,7 +902,7 @@ async function consumeRun(res) {
         const del = event.files.reduce((n, f) => n + f.deletions, 0);
         const div = document.createElement('div');
         div.className = 'changes';
-        div.innerHTML = `${event.files.length} file(s) changed <b>+${add}</b> <i>−${del}</i> — ` + event.files.slice(0, 8).map((f) => escapeHtml(f.path)).join(', ') + (event.files.length > 8 ? ' …' : '') + ' · Undo reverts all of it';
+        div.innerHTML = `${Number(event.files.length)} file(s) changed <b>+${Number(add)}</b> <i>−${Number(del)}</i> — ` + event.files.slice(0, 8).map((f) => escapeHtml(f.path)).join(', ') + (event.files.length > 8 ? ' …' : '') + ' · Undo reverts all of it';
         $('messages').appendChild(div);
         touchedFiles = true;
         scrollChat();
@@ -983,7 +984,7 @@ async function startStream(makeFetch) {
       addMessage('note', 'This session is still running on the server — attached to it. Press Stop to interrupt.').className = 'note';
       state.streaming = false;
       clearInterval(watchdog);
-      return startStream((signal) => fetch(`/api/sessions/${state.sessionId}/attach`, { signal }));
+      return startStream((signal) => fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/attach`, { signal }));
     }
     if (!res.ok || !res.body) {
       let msg = `HTTP ${res.status}`;
@@ -1009,7 +1010,7 @@ async function startStream(makeFetch) {
       // otherwise (error / stopped) keep the notes on screen and only refresh the stored messages
       try {
         if (state.runDone) await openSession(state.sessionId);
-        else if (state.sessionId) state.messages = (await api(`/api/sessions/${state.sessionId}`)).messages;
+        else if (state.sessionId) state.messages = (await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`)).messages;
       } catch (e) { console.warn('could not refresh the session after the run', e); }
     }
     state.runDone = false;
@@ -1020,8 +1021,8 @@ async function startStream(makeFetch) {
 async function resumeIfRunning() {
   if (state.streaming || !state.sessionId) return;
   try {
-    const s = await api(`/api/sessions/${state.sessionId}`);
-    if (s.running) startStream((signal) => fetch(`/api/sessions/${state.sessionId}/attach`, { signal }));
+    const s = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`);
+    if (s.running) startStream((signal) => fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/attach`, { signal }));
     else { await openSession(state.sessionId); await loadTree(); setStatus('ready', 'ok'); }
   } catch { setTimeout(resumeIfRunning, 4000); }
 }
@@ -1134,15 +1135,15 @@ async function openStatus() {
   if (!$('statusDlg').open) $('statusDlg').showModal();
   try {
     const [m, st, pr] = await Promise.all([api('/api/mcp'), api('/api/state'), api('/api/processes')]);
-    const dot = (cls) => `<span class="dot ${cls}"></span>`;
+    const dot = (cls) => `<span class="dot ${escapeHtml(cls)}"></span>`;
     $('statusBody').innerHTML =
-      '<h4>Background processes</h4>' + (pr.processes.length ? pr.processes.map((p) => `<div class="srow">${dot(p.running ? 'ok' : '')}<code>${escapeHtml(p.command)}</code> pid ${p.pid} · ${p.running ? 'running' : 'exited ' + p.exit_code} ${p.running ? `<button class="btn small ghost" data-kill="${escapeHtml(p.id)}">Kill</button>` : ''}</div>`).join('') : '<div class="hint-line">none (servers started by the agent with background=true show up here)</div>') +
-      '<h4>MCP servers</h4>' + (m.servers.length ? m.servers.map((s) => `<div class="srow">${dot(s.status === 'connected' ? 'ok' : s.status === 'failed' ? 'bad' : '')}<b>${escapeHtml(s.name)}</b> ${escapeHtml(s.type)} · ${escapeHtml(s.status)}${s.tools ? ` · ${s.tools} tools` : ''}${s.error ? ` — <span style="color:var(--red)">${escapeHtml(s.error)}</span>` : ''}</div>`).join('') : '<div class="hint-line">none configured — add <code>"mcp"</code> to config.json</div>') +
-      `<h4>Language servers (LSP)</h4><div class="srow">${dot(st.lsp ? 'ok' : '')}${st.lsp ? 'at least one language server is available (diagnostics after edits + lsp tool)' : 'none found on PATH — install e.g. typescript-language-server, pyright, gopls, or configure "lsp"'}</div>` +
+      '<h4>Background processes</h4>' + (pr.processes.length ? pr.processes.map((p) => `<div class="srow">${dot(p.running ? 'ok' : '')}<code>${escapeHtml(p.command)}</code> pid ${Number(p.pid)} · ${escapeHtml(p.running ? 'running' : 'exited ' + p.exit_code)} ${p.running ? `<button class="btn small ghost" data-kill="${escapeHtml(p.id)}">Kill</button>` : ''}</div>`).join('') : '<div class="hint-line">none (servers started by the agent with background=true show up here)</div>') +
+      '<h4>MCP servers</h4>' + (m.servers.length ? m.servers.map((s) => `<div class="srow">${dot(s.status === 'connected' ? 'ok' : s.status === 'failed' ? 'bad' : '')}<b>${escapeHtml(s.name)}</b> ${escapeHtml(s.type)} · ${escapeHtml(s.status)}${s.tools ? ` · ${Number(s.tools)} tools` : ''}${s.error ? ` — <span style="color:var(--red)">${escapeHtml(s.error)}</span>` : ''}</div>`).join('') : '<div class="hint-line">none configured — add <code>"mcp"</code> to config.json</div>') +
+      `<h4>Language servers (LSP)</h4><div class="srow">${dot(st.lsp ? 'ok' : '')}${escapeHtml(st.lsp ? 'at least one language server is available (diagnostics after edits + lsp tool)' : 'none found on PATH — install e.g. typescript-language-server, pyright, gopls, or configure "lsp"')}</div>` +
       '<h4>Skills</h4>' + (st.skills.length ? st.skills.map((s) => `<div class="srow"><b>${escapeHtml(s.name)}</b> ${escapeHtml(s.description)}</div>`).join('') : '<div class="hint-line">none — add folders with SKILL.md under ~/.studio/&lt;project&gt;/skills/</div>') +
       '<h4>Commands</h4>' + st.commands.map((c) => `<div class="srow"><b>/${escapeHtml(c.name)}</b> ${escapeHtml(c.description)}</div>`).join('');
     $('statusBody').querySelectorAll('[data-kill]').forEach((b) => b.addEventListener('click', async () => {
-      await api(`/api/processes/${b.dataset.kill}`, { method: 'DELETE' }).catch((e) => alert(e.message));
+      await api(`/api/processes/${encodeURIComponent(b.dataset.kill)}`, { method: 'DELETE' }).catch((e) => alert(e.message));
       openStatus();
     }));
   } catch (err) { $('statusBody').textContent = err.message; }
@@ -1269,8 +1270,8 @@ function turnStart(idx) {
 }
 
 async function rewindAndSend(userIdx, text, attachments) {
-  await api(`/api/sessions/${state.sessionId}/rewind`, { method: 'POST', body: JSON.stringify({ index: userIdx }) });
-  renderSession(await api(`/api/sessions/${state.sessionId}`));
+  await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/rewind`, { method: 'POST', body: JSON.stringify({ index: userIdx }) });
+  renderSession(await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`));
   addMessage('note', '↩ conversation rewound to this point (files the agent changed afterwards were kept — use Undo to revert those)').className = 'note';
   sendChat(text, { attachments, attachmentMeta: attachments.length ? attachments : undefined });
 }
@@ -1304,8 +1305,8 @@ async function saveEdit() {
       if (!text.trim() && !atts.length) return;
       await rewindAndSend(idx, text.trim(), atts);
     } else {
-      await api(`/api/sessions/${state.sessionId}/messages/${idx}`, { method: 'PATCH', body: JSON.stringify({ content: text }) });
-      renderSession(await api(`/api/sessions/${state.sessionId}`));
+      await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/messages/${encodeURIComponent(idx)}`, { method: 'PATCH', body: JSON.stringify({ content: text }) });
+      renderSession(await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`));
       flash('reply updated');
     }
   } catch (err) { setStatus(err.message, 'err'); }
@@ -1357,7 +1358,7 @@ const BUILTINS = [
 function exportSession(fmt = 'md') {
   if (!state.sessionId) { addMessage('note', 'nothing to export yet — start a session first').className = 'note'; return; }
   const a = document.createElement('a');
-  a.href = `/api/sessions/${state.sessionId}/export?format=${fmt === 'json' ? 'json' : 'md'}`;
+  a.href = `/api/sessions/${encodeURIComponent(state.sessionId)}/export?format=${encodeURIComponent(fmt === 'json' ? 'json' : 'md')}`;
   a.download = '';
   document.body.appendChild(a);
   a.click();
@@ -1370,14 +1371,14 @@ async function openSummaries() {
   $('summariesBody').innerHTML = '<div class="hint-line">loading…</div>';
   if (!$('summariesDlg').open) $('summariesDlg').showModal();
   try {
-    const r = await api(`/api/sessions/${state.sessionId}/summaries`);
+    const r = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/summaries`);
     if (!r.summaries.length) {
       $('summariesBody').innerHTML = '<div class="hint-line">No summaries yet. They appear here when the context fills up (or after <b>Compact</b>).</div>';
       return;
     }
     $('summariesBody').innerHTML =
       '<div class="hint-line">Older messages are replaced by a summary in the model\'s context, but nothing is lost: <code>/export</code> gives the complete session.</div>' +
-      r.summaries.map((s, i) => `<details class="sum" ${i === r.summaries.length - 1 ? 'open' : ''}><summary><b>#${s.n}</b> · ${escapeHtml(new Date(s.ts).toLocaleString())}${s.covered ? ` · covers ${s.covered} messages` : ''}${s.legacy ? ' · current' : ''}</summary><div class="md">${window.renderMarkdown(s.text)}</div></details>`).join('');
+      r.summaries.map((s, i) => `<details class="sum" ${i === r.summaries.length - 1 ? 'open' : ''}><summary><b>#${Number(s.n)}</b> · ${escapeHtml(new Date(s.ts).toLocaleString())}${s.covered ? ` · covers ${Number(s.covered)} messages` : ''}${s.legacy ? ' · current' : ''}</summary><div class="md">${window.renderMarkdown(s.text)}</div></details>`).join('');
   } catch (err) { $('summariesBody').textContent = err.message; }
 }
 
@@ -1536,16 +1537,16 @@ function renderJobBar() {
   if (!jobs.length) { bar.hidden = true; bar.replaceChildren(); return; }
   bar.hidden = false;
   bar.replaceChildren(...jobs.map((p) => {
-    const pct = p.progress && p.progress.percent != null ? p.progress.percent : null;
+    const pct = p.progress && p.progress.percent != null && Number.isFinite(Number(p.progress.percent)) ? Math.max(0, Math.min(100, Number(p.progress.percent))) : null;   // always a plain number: it is interpolated into HTML
     const el = document.createElement('div');
     el.className = 'job';
     el.innerHTML =
-      `<div class="job-head"><span class="job-dot"></span><b>Running</b><span class="job-time">${fmtElapsed(jobElapsed(p))}</span>` +
-      (pct != null ? `<span class="job-pct">${pct}%</span>` : '') +
+      `<div class="job-head"><span class="job-dot"></span><b>Running</b><span class="job-time">${escapeHtml(fmtElapsed(jobElapsed(p)))}</span>` +
+      (pct != null ? `<span class="job-pct">${Number(pct)}%</span>` : '') +
       (p.progress && p.progress.task ? `<span class="job-task">${escapeHtml(p.progress.task)}</span>` : '') +
       `<button class="btn small ghost" type="button" data-jobkill="${escapeHtml(p.id)}">Stop</button></div>` +
       `<code class="job-cmd">${escapeHtml(p.command)}</code>` +
-      (pct != null ? `<div class="job-bar"><i style="width:${pct}%"></i></div>` : '') +
+      (pct != null ? `<div class="job-bar"><i style="width:${Number(pct)}%"></i></div>` : '') +
       (p.last_line ? `<div class="job-last">${escapeHtml(p.last_line)}</div>` : '');
     return el;
   }));
@@ -1829,7 +1830,7 @@ function afShowPanel(idea) {
     const li = document.createElement('li');
     li.className = 'af-step';
     li.dataset.id = id;
-    li.innerHTML = `<span class="af-dot"></span><span class="af-num">${i + 1}/${AF_STEP_IDS.length}</span><span class="af-label"></span><span class="af-detail"></span><progress class="af-bar" max="1" value="0" hidden></progress>`;
+    li.innerHTML = `<span class="af-dot"></span><span class="af-num">${Number(i + 1)}/${Number(AF_STEP_IDS.length)}</span><span class="af-label"></span><span class="af-detail"></span><progress class="af-bar" max="1" value="0" hidden></progress>`;
     ol.appendChild(li);
   });
 }
@@ -1939,7 +1940,7 @@ function tlFmt(sec) { const n = Number(sec) || 0; return n >= 60 ? `${Math.floor
 function tlBase(file) { return String(file || '').split('/').pop(); }
 function tlThumbUrl(cut) {
   const at = Math.max(0, Number(cut.start) || 0);
-  return `/api/autoforge/frame?file=${encodeURIComponent(cut.file || '')}&at=${at.toFixed(3)}&w=320`;
+  return `/api/autoforge/frame?file=${encodeURIComponent(cut.file || '')}&at=${encodeURIComponent(at.toFixed(3))}&w=320`;
 }
 
 async function tlRequest(path, body) {
@@ -2009,8 +2010,8 @@ function tlRender() {
   const sum = tl.total
     ? `${tlFmt(tl.duration)} of ${tlFmt(tl.total)} voiceover` + (delta < -0.05 ? ` — ${tlFmt(-delta)} short (the last clip is stretched)` : delta > 0.05 ? ` — ${tlFmt(delta)} over (the end is trimmed)` : ' ✓')
     : tlFmt(tl.duration);
-  const cuts = tl.cuts.map((c, i) => {
-    const src = `/api/download?path=${encodeURIComponent(c.file)}#t=${c.start},${(c.start + c.dur).toFixed(3)}`;
+  const cutsHtml = tl.cuts.map((c, i) => {
+    const src = `/api/download?path=${encodeURIComponent(c.file)}#t=${encodeURIComponent(c.start)},${encodeURIComponent((c.start + c.dur).toFixed(3))}`;
     return `<li class="af-cut" data-id="${escapeHtml(c.id)}">
       <video muted playsinline controls preload="none" poster="${escapeHtml(tlThumbUrl(c))}" src="${escapeHtml(src)}"></video>
       <div class="af-cut-body">
@@ -2028,22 +2029,22 @@ function tlRender() {
         </div>
       </div></li>`;
   }).join('');
-  const music = tl.music
+  const musicHtml = tl.music
     ? `<label>🎵 ${escapeHtml(tlBase(tl.music.file))} <input type="range" min="0" max="1" step="0.01" value="${tl.music.volume}" data-m="volume" title="Music volume"></label>
        <label><input type="checkbox" data-m="duck"${tl.music.duck ? ' checked' : ''}> duck under voice</label>
        <button type="button" class="btn small ghost" data-m="off">No music</button>`
     : `<span class="hint-line">No background music.</span>`;
-  const lib = (tl.library || []).filter((f) => TL_VIDEO.test(f)).map((f) => `<option value="${escapeHtml(f)}"></option>`).join('');
+  const libHtml = (tl.library || []).filter((f) => TL_VIDEO.test(f)).map((f) => `<option value="${escapeHtml(f)}"></option>`).join('');
   box.innerHTML = `
-    <div class="af-tl-head"><b>Timeline</b> <span class="af-tl-sum">${escapeHtml(sum)}</span> <span class="af-tl-rev">rev ${tl.revision}</span></div>
-    ${(tl.warnings || []).length ? `<div class="af-tl-warn">${tl.warnings.map(escapeHtml).join(' · ')}</div>` : ''}
-    <ol class="af-cuts">${cuts}</ol>
-    <div class="af-tl-music">${music}</div>
+    <div class="af-tl-head"><b>Timeline</b> <span class="af-tl-sum">${escapeHtml(sum)}</span> <span class="af-tl-rev">rev ${Number(tl.revision)}</span></div>
+    ${(tl.warnings || []).length ? `<div class="af-tl-warn">${tl.warnings.map((w) => escapeHtml(w)).join(' · ')}</div>` : ''}
+    <ol class="af-cuts">${cutsHtml}</ol>
+    <div class="af-tl-music">${musicHtml}</div>
     <div class="af-tl-add">
       <input id="afAddFile" list="afLibrary" placeholder="workspace path of a clip to add" autocomplete="off">
       <input id="afAddDur" type="number" step="0.5" min="0.2" value="4" title="length in seconds">
       <button type="button" class="btn small" data-a="add">＋ Add clip</button>
-      <datalist id="afLibrary">${lib}</datalist>
+      <datalist id="afLibrary">${libHtml}</datalist>
     </div>
     <div class="af-tl-actions">
       <button type="button" class="btn primary" data-a="render">▶ Render this timeline</button>
@@ -2166,7 +2167,7 @@ async function pfRefreshStatuses() {
   ];
   await Promise.all(statuses.map(async ([id, elId]) => {
     try {
-      const s = await api(`/api/${id}/status`);
+      const s = await api(`/api/${encodeURIComponent(id)}/status`);
       if (s.hasToken) {
         const extra = s.username ? ` (@${s.username})` : s.email ? ` (${s.email})` : s.accountName ? ` (${s.accountName})` : s.pages && s.pages.length ? ` (${s.pages.length} page${s.pages.length === 1 ? '' : 's'})` : '';
         pfStatus(elId, '✓ connected' + extra, 'ok');
@@ -2181,7 +2182,7 @@ async function pfSaveKeys(prefix, id) {
   const clientSecret = $(prefix + 'ClientSecret').value.trim();
   if (!clientId || !clientSecret) { pfStatus(id, 'both Client ID and Client Secret are required', 'bad'); return false; }
   try {
-    state.config = await api(`/api/${prefix === 'yt' ? 'youtube' : prefix === 'ig' ? 'instagram' : prefix === 'fb' ? 'facebook' : 'google'}/credentials`, { method: 'POST', body: JSON.stringify({ clientId, clientSecret }) });
+    state.config = await api(`/api/${encodeURIComponent(prefix === 'yt' ? 'youtube' : prefix === 'ig' ? 'instagram' : prefix === 'fb' ? 'facebook' : 'google')}/credentials`, { method: 'POST', body: JSON.stringify({ clientId, clientSecret }) });
     pfStatus(id, '✓ keys saved — press Connect', 'ok');
     return true;
   } catch (e) { pfStatus(id, 'save failed: ' + e.message, 'bad'); return false; }
@@ -2203,14 +2204,14 @@ async function pfConnect(prefix, statusId, buttonId) {
   if (btn) btn.disabled = true;
   pfStatus(statusId, 'opening the consent screen…', 'busy');
   try {
-    const r = await api(`/api/${platform}/connect`, { method: 'POST', body: '{}' });
+    const r = await api(`/api/${encodeURIComponent(platform)}/connect`, { method: 'POST', body: '{}' });
     window.open(r.url, '_blank', 'noopener');
     pfStatus(statusId, 'approve access in the opened tab — this panel updates automatically…', 'busy');
     let tries = 0;
     const poll = setInterval(async () => {
       tries++;
       try {
-        const s = await api(`/api/${platform}/status`);
+        const s = await api(`/api/${encodeURIComponent(platform)}/status`);
         if (s.hasToken) {
           clearInterval(poll);
           pfStatus(statusId, '✓ connected', 'ok');
@@ -2301,15 +2302,16 @@ function showSkillPreview(res, source, path, id, all) {
   if (!el) return;
   const files = res.files || [];
   const flags = res.flags || [];
-  const fileRows = files.map((f) => `<div class="skill-prev-file"><code>${escapeHtml(f.repoPath || f.path)}</code><span>${formatSkillBytes(f.size)}</span></div>`).join('');
-  const flagRows = flags.length
+  const fileRowsHtml = files.map((f) => `<div class="skill-prev-file"><code>${escapeHtml(f.repoPath || f.path)}</code><span>${escapeHtml(formatSkillBytes(f.size))}</span></div>`).join('');
+  const filesHtml = fileRowsHtml || '<div class="hint-line">none</div>';
+  const flagRowsHtml = flags.length
     ? flags.map((f) => `<div class="skill-flag">⚠ <b>${escapeHtml(f.file)}</b> — ${escapeHtml(f.label || f.rule)}${f.excerpt ? `<div class="skill-flag-excerpt">${escapeHtml(f.excerpt)}</div>` : ''}</div>`).join('')
     : '<div class="hint-line">No warning flags.</div>';
   el.innerHTML = `<div class="skill-review">` +
     `<div class="skill-review-head"><b>Review before installing</b> <span class="skill-id">${escapeHtml(res.repo)} @ ${escapeHtml(String(res.sha || '').slice(0, 12))}</span></div>` +
     `<div class="hint-line">Nothing has been written yet. Check the files, flags and full SKILL.md, then confirm this exact commit.</div>` +
-    `<div class="tsection"><h4>Files (${files.length})</h4>${fileRows || '<div class="hint-line">none</div>'}</div>` +
-    `<div class="tsection"><h4>Warning flags (${flags.length})</h4>${flagRows}</div>` +
+    `<div class="tsection"><h4>Files (${Number(files.length)})</h4>${filesHtml}</div>` +
+    `<div class="tsection"><h4>Warning flags (${Number(flags.length)})</h4>${flagRowsHtml}</div>` +
     `<div class="tsection"><h4>SKILL.md</h4><pre class="skill-md">${escapeHtml(res.skillMd || '')}</pre></div>` +
     `<div class="skillhub-row"><button class="btn small primary" type="button" data-skill-action="confirm" ` +
       `data-token="${escapeHtml(res.previewToken || '')}" data-sha="${escapeHtml(res.sha || '')}" ` +

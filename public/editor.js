@@ -126,7 +126,7 @@
     const sel = $('edProject');
     if (!sel) return;
     sel.innerHTML = S.projects.length
-      ? S.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} · rev ${Number(p.revision) || 1}</option>`).join('')
+      ? S.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} · rev ${esc(Number(p.revision) || 1)}</option>`).join('')
       : '<option value="">No projects yet</option>';
     if (S.project) sel.value = S.project.id;
   }
@@ -316,7 +316,7 @@
     if (!S.project) { S.projectAssets = []; S.libraryAssets = []; renderAssets(); return; }
     const id = encodeURIComponent(S.project.id);
     const [p, l] = await Promise.all([
-      req('/api/projects/' + id + '/assets').catch(() => ({ assets: [] })),
+      req('/api/projects/' + encodeURIComponent(id) + '/assets').catch(() => ({ assets: [] })),
       req('/api/assets').catch(() => ({ assets: [] })),
     ]);
     S.projectAssets = p.assets || [];
@@ -340,7 +340,7 @@
     const count = $('edAssetCount');
     if (count) count.textContent = String(assets.length);
     if (!assets.length) {
-      list.innerHTML = `<div class="ed-empty">${S.assetsMode === 'library' ? 'No shared assets yet.' : 'No project assets yet.'} Import a workspace file below.</div>`;
+      list.innerHTML = `<div class="ed-empty">${esc(S.assetsMode === 'library' ? 'No shared assets yet.' : 'No project assets yet.')} Import a workspace file below.</div>`;
       return;
     }
     list.innerHTML = assets.map((a) => {
@@ -821,7 +821,7 @@
     if (!S.project) { box.innerHTML = '<div class="ed-select-note">Open a project to see its edit history.</div>'; return; }
     const items = [...S.history].reverse();
     if (!items.length) { box.innerHTML = '<div class="ed-select-note">No edits yet.</div>'; return; }
-    box.innerHTML = `<ul class="ed-history">${items.map((r) => {
+    const historyHtml = items.map((r) => {
       const op = r.op || {};
       const name = op.op || 'edit';
       const detail = name === 'ops' ? '' : (op.id ? ` · ${op.id}` : '');
@@ -831,7 +831,8 @@
         <div class="ed-h-meta"><b>${esc(r.author || 'user')}</b> · ${esc(when)}</div>
         ${Number(r.revision) < Number(S.project.revision) ? `<button class="btn small ghost" type="button" data-revert="${esc(r.revision)}">Revert to this</button>` : ''}
       </li>`;
-    }).join('')}</ul>`;
+    }).join('');
+    box.innerHTML = `<ul class="ed-history">${historyHtml}</ul>`;
   }
 
   function renderActivity() {

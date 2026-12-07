@@ -46,7 +46,7 @@ process.on('unhandledRejection', (err) => { log.error('process', 'unhandled prom
 /* ---------- CLI:  agent-forge-studio [dir] [--port N] [--host H] [-c | --continue] [-s ID] [--agent NAME] ---------- */
 
 function parseArgs(argv) {
-  const o = { dir: null, port: Number(process.env.PORT || 4312), host: process.env.HOST || '127.0.0.1', cont: false, session: null, agent: null, allowHosts: [] };
+  const o = { dir: null, port: Number(process.env.PORT || 4312), host: process.env.HOST || '127.0.0.1', cont: false, session: null, agent: null, requireToken: /^(1|true|yes)$/i.test(process.env.AGENT_STUDIO_REQUIRE_TOKEN || process.env.YOUTUBE_STUDIO_REQUIRE_TOKEN || process.env.OLLAMA_STUDIO_REQUIRE_TOKEN || ''), allowHosts: [], allowOrigins: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port' || a === '-p') o.port = Number(argv[++i]);
@@ -56,8 +56,10 @@ function parseArgs(argv) {
     else if (a === '--session' || a === '-s') o.session = argv[++i];
     else if (a === '--agent') o.agent = argv[++i];
     else if (a === '--allow-host') o.allowHosts.push(argv[++i]);
+    else if (a === '--allow-origin') o.allowOrigins.push(argv[++i]);
+    else if (a === '--require-token') o.requireToken = true;
     else if (a === '-h' || a === '--help') {
-      console.log('usage: agent-forge-studio [dir] [--port N] [--host H] [-c|--continue] [-s <session-id>] [--agent <name>] [--allow-host NAME]');
+      console.log('usage: agent-forge-studio [dir] [--port N] [--host H] [-c|--continue] [-s <session-id>] [--agent <name>] [--require-token] [--allow-host NAME] [--allow-origin URL]');
       process.exit(0);
     } else if (!a.startsWith('-') && !o.dir) o.dir = a;
   }
@@ -69,9 +71,14 @@ const args = parseArgs(process.argv.slice(2));
 const guard = createGuard({
   bindHost: args.host,
   token: process.env.AGENT_STUDIO_TOKEN || process.env.YOUTUBE_STUDIO_TOKEN || process.env.OLLAMA_STUDIO_TOKEN || '',
+  requireToken: args.requireToken,
   extraHosts: [
     ...String(process.env.AGENT_STUDIO_ALLOWED_HOSTS || process.env.YOUTUBE_STUDIO_ALLOWED_HOSTS || process.env.OLLAMA_STUDIO_ALLOWED_HOSTS || '').split(','),
     ...args.allowHosts,
+  ],
+  extraOrigins: [
+    ...String(process.env.AGENT_STUDIO_ALLOWED_ORIGINS || process.env.YOUTUBE_STUDIO_ALLOWED_ORIGINS || process.env.OLLAMA_STUDIO_ALLOWED_ORIGINS || '').split(','),
+    ...args.allowOrigins,
   ],
 });
 
@@ -180,6 +187,7 @@ function serveStatic(req, res, pathname) {
 const running = new Map();            // sessionId -> run { ac, events, subs, base }
 const pendingPermissions = new Map(); // permissionId -> { resolve, reject, sessionId }
 const pendingQuestions = new Map();   // questionId -> { resolve, sessionId }
+require('./lib/locks').setLiveness((id) => running.has(id));   // a path claim only blocks another agent while its owner is really running
 
 /** Drop saved tool output older than 7 days. */
 function pruneToolOutput() {
@@ -502,9 +510,8 @@ async function handleApi(req, res, url) {
   }
 
   if (pathname === '/api/shutdown' && method === 'POST') {
-    // refuse cross-site requests so a random web page can't stop the studio
-    const origin = req.headers.origin;
-    if (origin) { try { if (new URL(origin).host !== req.headers.host) return sendJson(res, 403, { error: 'forbidden' }); } catch { return sendJson(res, 403, { error: 'forbidden' }); } }
+    // refuse cross-site requests so a random web page (or another local process) can't stop the studio
+    if (!guard.canControl(req)) return sendJson(res, 403, { error: 'forbidden' });
     sendJson(res, 200, { ok: true });
     console.log('shutdown requested from the UI');
     setTimeout(() => process.exit(0), 150);   // 'exit' hooks stop background processes, MCP and LSP children
@@ -1076,6 +1083,7 @@ function launchRun({ session, config, agent, model, text, att, res, wake = false
       for (const id of myQuestions) pendingQuestions.delete(id);
       try { await sessions.save(session); } catch (e) { log.error('server', `could not save session ${session.id} at the end of the run`, e); emit({ type: 'warning', message: `Could not save the session: ${e.message}` }); }
       running.delete(session.id);
+      try { require('./lib/locks').releaseAll(session.id); } catch (e) { log.debug('server', 'could not release edit claims', e); }
       for (const r of run.subs) if (!r.writableEnded) r.end();
       waker.onRunEnd(session.id);   // a background process may have finished while this run was busy
     }
@@ -1129,12 +1137,14 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   try { url = new URL(req.url, 'http://localhost'); }
   catch { return sendJson(res, 400, { error: 'bad request' }); }
-  const verdict = guard.check(req, url);
+  let verdict;
+  try { verdict = guard.check(req, url); } catch (e) { log.warn('guard', `${req.method} ${url.pathname}: request guard failed`, e); return sendJson(res, 400, { error: 'bad request' }); }
   if (!verdict.ok) {
     log.warn('guard', `${req.method} ${url.pathname} refused: ${verdict.error}`);
     return sendJson(res, verdict.status, { error: verdict.error });
   }
   if (verdict.setCookie) res.setHeader('Set-Cookie', verdict.setCookie);
+  if (verdict.redirect) { res.writeHead(302, { Location: verdict.redirect, 'Cache-Control': 'no-store' }); return res.end(); }   // first visit with ?token=: cookie set, token removed from the URL
   try {
     if (url.pathname.startsWith('/auth/')) return await handleAuth(req, res, url);
     if (url.pathname === '/api/chat' && req.method === 'POST') return await handleChat(req, res);
@@ -1183,7 +1193,7 @@ if (require.main === module) (async () => {
       const shownHost = /^(0\.0\.0\.0|::|::0)$/.test(args.host) ? 'localhost' : args.host;
       const tokenPart = guard.tokenRequired ? `/?token=${guard.token}` : '';
       console.log(`               url: http://${shownHost}:${server.address().port}${tokenPart}${startup.sessionId ? `   (resuming ${startup.sessionId})` : ''}`);
-      if (guard.tokenRequired) console.log('        access: a token is required because the server is reachable from other machines (keep that URL private)');
+      if (guard.tokenRequired) console.log(`        access: a token is required${guard.loopback ? ' (--require-token)' : ' because the server is reachable from other machines'}; open the URL above once, the token is then kept in a cookie and removed from the address bar (keep that URL private)`);
       else if (!process.env.AGENT_STUDIO_ALLOWED_HOSTS && !process.env.YOUTUBE_STUDIO_ALLOWED_HOSTS && !process.env.OLLAMA_STUDIO_ALLOWED_HOSTS && !args.allowHosts.length) console.log('        access: loopback only (Host/Origin checked); use --host 0.0.0.0 for LAN access (then a token is required)');
 
     });
