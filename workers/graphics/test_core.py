@@ -204,9 +204,16 @@ class GraphicsCoreTests(unittest.TestCase):
             self.assertEqual(self.px(self.tmp / "cli.png", (5, 5)), (1, 2, 3))
             self.assertEqual((r["width"], r["height"]), (200, 100))
             fake.write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
-            os.environ.pop("YT_GRAPHICS_RENDERER")
+            os.environ.pop("YT_GRAPHICS_RENDERER", None)
             os.environ["YT_GRAPHICS_RENDERER"] = ""
-            r = core.run({"svg": SVG, "out": str(self.tmp / "fb.png")})
+            # available_renderers() would put the installed cairosvg (or any system
+            # ImageMagick/inkscape) ahead of the fake CLI; keep the chain deterministic.
+            original = core.available_renderers
+            core.available_renderers = lambda: ["rsvg-convert", "pillow-basic"]
+            try:
+                r = core.run({"svg": SVG, "out": str(self.tmp / "fb.png")})
+            finally:
+                core.available_renderers = original
             self.assertEqual(r["renderer"], "pillow-basic")
             self.assertTrue(any("rsvg-convert failed" in w for w in r["warnings"]), r["warnings"])
         finally:
