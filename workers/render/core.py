@@ -73,27 +73,79 @@ def target_size(aspect: str, short_side: int | None = None) -> tuple[int, int]:
     return w - w % 2, h - h % 2
 
 
-def _run(cmd: list[str], what: str, timeout: int = 1800, cancel=None) -> None:
+STALL_SECONDS = int(os.environ.get("YT_RENDER_STALL_SECONDS", "300"))
+_OUT_TIME = re.compile(r"out_time_(?:us|ms)=(\d+)")
+
+
+def _progress_seconds(path: Path) -> float | None:
+    """Encoded seconds so far, from the tail of ffmpeg's `-progress` file (None until it has written any)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    hits = _OUT_TIME.findall(tail)
+    return int(hits[-1]) / 1_000_000 if hits else None      # out_time_ms is microseconds too (a long-standing ffmpeg quirk)
+
+
+def _run(cmd: list[str], what: str, timeout: int = 1800, cancel=None,
+         expected: float | None = None, tick=None) -> None:
     """Run ffmpeg. `cancel` is an optional () -> bool polled while the process runs; when it turns
-    true the process is killed and RenderError(status=499) is raised."""
+    true the process is killed and RenderError(status=499) is raised.
+
+    With `expected` (seconds of output) and `tick(fraction)`, ffmpeg's own progress is polled so a long
+    encode shows a moving bar, and an encode that makes NO progress for STALL_SECONDS is stopped with a
+    clear message instead of silently waiting for the full timeout."""
+    watch = None
+    if tick and expected and expected > 0 and cmd and cmd[0] == "ffmpeg":
+        fd, name = tempfile.mkstemp(prefix="ytforge-prog-", suffix=".txt")
+        os.close(fd)
+        watch = Path(name)
+        cmd = [cmd[0], "-progress", str(watch), "-nostats", *cmd[1:]]
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     except FileNotFoundError:
+        if watch:
+            watch.unlink(missing_ok=True)
         raise RenderError("ffmpeg is not installed (install ffmpeg: apt/pkg install ffmpeg)", 503)
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            _, err = proc.communicate(timeout=0.25)
-            break
-        except subprocess.TimeoutExpired:
-            if cancel and cancel():
-                proc.kill()
-                proc.communicate()
-                raise RenderError("cancelled", 499)
-            if time.monotonic() > deadline:
-                proc.kill()
-                proc.communicate()
-                raise RenderError(f"{what} timed out after {timeout}s", 504)
+    started = time.monotonic()
+    deadline = started + timeout
+    last_t, last_move, last_poll = -1.0, started, 0.0
+    try:
+        while True:
+            try:
+                _, err = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel and cancel():
+                    proc.kill()
+                    proc.communicate()
+                    raise RenderError("cancelled", 499)
+                now = time.monotonic()
+                if now > deadline:
+                    proc.kill()
+                    proc.communicate()
+                    raise RenderError(f"{what} timed out after {timeout}s", 504)
+                if watch and now - last_poll >= 1.0:
+                    last_poll = now
+                    t = _progress_seconds(watch)
+                    if t is not None and t > last_t:
+                        last_t, last_move = t, now
+                        try:
+                            tick(max(0.0, min(1.0, t / expected)))
+                        except Exception:
+                            pass                                    # a bad listener must not break the encode
+                    elif now - last_move > STALL_SECONDS:
+                        proc.kill()
+                        proc.communicate()
+                        raise RenderError(f"{what} made no progress for {STALL_SECONDS}s and was stopped "
+                                          "(first run with text animation can spend minutes building the font cache — "
+                                          "run it once more; or lower `resolution`)", 504)
+    finally:
+        if watch:
+            watch.unlink(missing_ok=True)
     if proc.returncode != 0:
         tail = (err or "").strip().splitlines()[-4:]
         hint = ""
@@ -1507,8 +1559,9 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                             "-map", "0:v:0", "-map", "[a]", *vcodec,
                             "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}",
                             "-movflags", "+faststart", str(part)]
-                    _run(cmd, "adding the voiceover" + (" and music" if music_file else "")
-                         + (" and text animation" if overlay else ""), cancel=cancel)
+                    label = "adding the voiceover" + (" and music" if music_file else "") + (" and text animation" if overlay else "")
+                    _run(cmd, label, cancel=cancel, expected=total,
+                         tick=lambda f: report(0.92 + 0.07 * f, "finishing", f"{label} · {int(f * 100)}%"))
 
                 def attach(duck: bool) -> bool:
                     """Try with the text animation; if this ffmpeg cannot do it (no libass / bad file) render without."""
@@ -1537,9 +1590,11 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                 def attach_picture(overlay: Path | None) -> None:
                     vcodec = (["-vf", f"ass=filename='{_ff_path(overlay)}'", "-c:v", "libx264", "-preset", PRESET,
                                "-crf", CRF, "-pix_fmt", "yuv420p"] if overlay else ["-c:v", "copy"])
+                    label = "finalising the video" + (" and text animation" if overlay else "")
                     _run(["ffmpeg", "-y", "-v", "error", "-i", str(silent), *vcodec,
                           "-movflags", "+faststart", str(part)],
-                         "finalising the video" + (" and text animation" if overlay else ""), cancel=cancel)
+                         label, cancel=cancel, expected=sum(float(c.get("dur") or 0) for c in cuts) or None,
+                         tick=lambda f: report(0.92 + 0.07 * f, "finishing", f"{label} · {int(f * 100)}%"))
 
                 if overlay_file:
                     try:

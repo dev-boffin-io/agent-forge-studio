@@ -593,3 +593,25 @@ import time
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunProgressTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_run_reports_ffmpeg_progress(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "o.mp4"
+            core._run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:d=3:r=30",
+                       "-pix_fmt", "yuv420p", str(out)], "test encode", expected=3.0, tick=seen.append)
+            self.assertTrue(out.exists())
+        self.assertTrue(all(0.0 <= f <= 1.0 for f in seen))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_run_stops_an_encode_that_makes_no_progress(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(core, "STALL_SECONDS", 2):
+            # `-re` + a silent source paced far slower than the stall window: no new out_time for > 2 s
+            cmd = ["ffmpeg", "-y", "-v", "error", "-re", "-f", "lavfi", "-i", "anullsrc", "-t", "60",
+                   "-af", "atrim=start=100", str(Path(d) / "idle.m4a")]
+            with self.assertRaises(core.RenderError) as cm:
+                core._run(cmd, "idle encode", expected=1000.0, tick=lambda f: None)
+            self.assertIn("no progress", str(cm.exception))
