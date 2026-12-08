@@ -825,7 +825,7 @@ def _fc_families(lang: str) -> list[str]:
     seen: list[str] = []
     for line in (r.stdout or "").splitlines():
         for fam in line.split(","):
-            fam = fam.strip()
+            fam = fam.strip().replace("\\", "")   # fc-list escapes "-" as "\-" (Unifont\-JP)
             if fam and fam not in seen:
                 seen.append(fam)
     return seen
