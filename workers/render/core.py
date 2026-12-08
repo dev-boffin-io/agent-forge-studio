@@ -1070,6 +1070,51 @@ def _has_ass_filter() -> bool:
     return r.returncode == 0 and re.search(r"^\s*\S+\s+ass\s+", r.stdout or "", re.M) is not None
 
 
+def _pillow_overlay():
+    """The Pillow overlay module when it can render here (Pillow + ffmpeg present), else None."""
+    try:
+        import overlay_pillow
+    except Exception:
+        return None
+    return overlay_pillow if overlay_pillow.available()[0] else None
+
+
+def _pillow_can_render(ass: Path) -> bool:
+    """Cheap pre-check: Pillow works and a font for the file's script exists."""
+    mod = _pillow_overlay()
+    if not mod:
+        return False
+    try:
+        script = mod.parse_ass(Path(ass).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not script.events:
+        return False
+    st = next(iter(script.styles.values()), None)
+    families = list(script.fonts) or ([st.font] if st else [])
+    return any(mod.find_font(f, script.lang, False) for f in families) or bool(mod.find_font("", script.lang, False))
+
+
+def _pillow_burn(video: Path, ass: Path, tmpd: Path, cancel=None, on_progress=None) -> tuple[Path | None, list[str]]:
+    """libass fallback: draw the overlay with Pillow and burn it into `video`.
+
+    Returns (new video or None, warnings). Never raises except for a cancel."""
+    mod = _pillow_overlay()
+    if not mod:
+        return None, ["text animation fallback unavailable (needs Pillow and ffmpeg)"]
+    out = tmpd / f"text-{uuid.uuid4().hex[:6]}.mp4"
+    try:
+        warns = mod.burn_overlay(video, ass, out, preset=PRESET, crf=CRF, on_progress=on_progress, cancel=cancel)
+    except mod.OverlayCancelled:
+        raise RenderError("cancelled", 499)
+    except Exception as e:
+        out.unlink(missing_ok=True)
+        return None, [f"Pillow text fallback failed, rendered without text animation: {e}"]
+    if not out.exists() or out.stat().st_size == 0:
+        return None, ["Pillow text fallback produced no video, rendered without text animation"]
+    return out, list(warns) + ["text animation drawn with the Pillow fallback (no libass/font for libass)"]
+
+
 # ---------------------------------------------------------------------------------------------
 # Editor project renderer: layered timeline -> one MP4, chunked by clip boundaries
 # ---------------------------------------------------------------------------------------------
@@ -1390,21 +1435,30 @@ def render_project(project: dict, out: str | Path, short_side: int | None = None
             layout["_tmp"] = str(tmpd)
             text_clips = [c for c in layout["clips"] if c["type"] == "text" and not c.get("hidden")]
             if text_clips:
-                if _has_ass_filter():
-                    try:
-                        ass_text = project_text_ass(layout, text_clips)
-                        if ass_text:
-                            ass_src = tmpd / "project-text.ass"
-                            ass_src.write_text(ass_text, encoding="utf-8")
-                            overlay, overlay_warnings = prepare_overlay(ass_src, tmpd)
-                            warnings += overlay_warnings
-                            if overlay:
-                                layout["_text_overlay"] = str(overlay)
-                    except Exception as e:
-                        warnings.append(f"text clips fell back to drawtext: {e}")
-                else:
-                    warnings.append("ffmpeg has no libass/ass filter; text clips use drawtext "
-                                    "(complex scripts such as Bengali may not shape correctly)")
+                ass_src = None
+                try:
+                    ass_text = project_text_ass(layout, text_clips)
+                    if ass_text:
+                        ass_src = tmpd / "project-text.ass"
+                        ass_src.write_text(ass_text, encoding="utf-8")
+                except Exception as e:
+                    ass_src = None
+                    warnings.append(f"text clips fell back to drawtext: {e}")
+                if ass_src:
+                    overlay, overlay_warnings = None, []
+                    if _has_ass_filter():
+                        overlay, overlay_warnings = prepare_overlay(ass_src, tmpd)
+                    if overlay:
+                        layout["_text_overlay"] = str(overlay)
+                        warnings += overlay_warnings
+                    elif _pillow_can_render(ass_src):
+                        layout["_text_overlay"] = str(ass_src)
+                        layout["_text_pillow"] = True
+                    elif overlay_warnings:
+                        warnings += overlay_warnings
+                    else:
+                        warnings.append("ffmpeg has no libass/ass filter; text clips use drawtext "
+                                        "(complex scripts such as Bengali may not shape correctly)")
             chunks = _chunk_frames(layout)
             parts = []
             for i, (a, b) in enumerate(chunks):
@@ -1429,6 +1483,17 @@ def render_project(project: dict, out: str | Path, short_side: int | None = None
             check()
             report(0.94, "finalising", "muxing video and audio")
             text_overlay = layout.get("_text_overlay")
+            if text_overlay and layout.get("_text_pillow"):
+                report(0.9, "text", "drawing text animation (Pillow)")
+                burned, pw = _pillow_burn(video, Path(text_overlay), tmpd, cancel=cancel,
+                                          on_progress=lambda f: report(0.9 + 0.04 * f, "text", f"text animation · {int(f * 100)}%"))
+                warnings += pw
+                if burned:
+                    video = burned
+                    layout["_text_burned"] = True
+                else:
+                    layout["_text_overlay"] = None       # nothing was burned: textAnimation must say so
+                text_overlay = None
             if text_overlay:
                 _run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(audio),
                       "-map", "0:v:0", "-map", "1:a:0",
@@ -1453,7 +1518,7 @@ def render_project(project: dict, out: str | Path, short_side: int | None = None
         "video": str(out), "duration": round(final.get("duration") or layout["duration"], 3),
         "aspect": layout["aspect"], "width": layout["width"], "height": layout["height"],
         "fps": layout["fps"], "chunks": len(_chunk_frames(layout)),
-        "warnings": warnings, "textAnimation": bool(layout.get("_text_overlay")),
+        "warnings": warnings, "textAnimation": bool(layout.get("_text_overlay")) or bool(layout.get("_text_burned")),
         "originalAudioMuted": True, "stub": False,
     }
 
@@ -1540,9 +1605,19 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                   "-c", "copy", str(silent)], "joining segments", cancel=cancel)
             overlay_file = None
             overlay_done = False
+            pillow_src = None
             if overlay_ass:
                 overlay_file, overlay_warnings = prepare_overlay(overlay_ass, tmpd)
                 warnings += overlay_warnings
+                pillow_src = overlay_file or (Path(str(overlay_ass)) if Path(str(overlay_ass)).is_file() else None)
+                if pillow_src and (overlay_file is None or not _has_ass_filter()) and _pillow_can_render(pillow_src):
+                    report(0.9, "text", "drawing text animation (Pillow)")
+                    burned, pw = _pillow_burn(silent, pillow_src, tmpd, cancel=cancel,
+                                              on_progress=lambda f: report(0.9 + 0.02 * f, "text", f"text animation · {int(f * 100)}%"))
+                    if burned:
+                        warnings[:] = [x for x in warnings if "rendered without text animation" not in x]
+                        silent, overlay_file, overlay_done = burned, None, True
+                    warnings += pw
             if total:
                 report(0.92, "audio", "mixing voiceover" + (" and music" if music_file else ""))
 
@@ -1564,7 +1639,9 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                          tick=lambda f: report(0.92 + 0.07 * f, "finishing", f"{label} · {int(f * 100)}%"))
 
                 def attach(duck: bool) -> bool:
-                    """Try with the text animation; if this ffmpeg cannot do it (no libass / bad file) render without."""
+                    """Try with the text animation; if this ffmpeg cannot do it (no libass / bad file) use the
+                    Pillow fallback, and only then render without."""
+                    nonlocal silent
                     if overlay_file:
                         try:
                             attach_audio(duck, overlay_file)
@@ -1572,11 +1649,18 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                         except RenderError as e:
                             if e.status == 499 or (e.returncode is not None and e.returncode < 0):
                                 raise
+                            if pillow_src and _pillow_can_render(pillow_src):
+                                burned, pw = _pillow_burn(silent, pillow_src, tmpd, cancel=cancel)
+                                warnings.extend(pw)
+                                if burned:
+                                    silent = burned
+                                    attach_audio(duck, None)
+                                    return True
                             warnings.append("text animation could not be burned in (ffmpeg without libass?); rendered without it")
                     attach_audio(duck, None)
                     return False
                 try:
-                    overlay_done = attach(used_duck)
+                    overlay_done = attach(used_duck) or overlay_done
                 except RenderError as e:
                     # some old ffmpeg builds lack sidechaincompress — retry without ducking, but
                     # never for a killed process (that would just burn the same memory twice)
@@ -1585,7 +1669,7 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                         raise
                     used_duck = False
                     warnings.append("ffmpeg could not duck the music; mixed it without ducking")
-                    overlay_done = attach(False)
+                    overlay_done = attach(False) or overlay_done
             else:
                 def attach_picture(overlay: Path | None) -> None:
                     vcodec = (["-vf", f"ass=filename='{_ff_path(overlay)}'", "-c:v", "libx264", "-preset", PRESET,
@@ -1603,7 +1687,15 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
                     except RenderError as e:
                         if e.status == 499 or (e.returncode is not None and e.returncode < 0):
                             raise
-                        warnings.append("text animation could not be burned in (ffmpeg without libass?); rendered without it")
+                        burned = None
+                        if pillow_src and _pillow_can_render(pillow_src):
+                            burned, pw = _pillow_burn(silent, pillow_src, tmpd, cancel=cancel)
+                            warnings.extend(pw)
+                        if burned:
+                            silent = burned
+                            overlay_done = True
+                        else:
+                            warnings.append("text animation could not be burned in (ffmpeg without libass?); rendered without it")
                         attach_picture(None)
                 else:
                     attach_picture(None)

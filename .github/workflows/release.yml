@@ -42,7 +42,7 @@ jobs:
         working-directory: workers/render
         run: |
           pip install -r requirements.txt httpx
-          python -m unittest test_core test_api
+          python -m unittest test_core test_overlay_pillow test_api
       - name: tts worker
         working-directory: workers/tts
         run: |
