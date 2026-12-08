@@ -14,7 +14,7 @@
   const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
   const LABEL_W = 132;
   const MIN_DUR = 0.05;
-  const TEXT_ANIMATIONS = ['pop', 'slideUp', 'slideSide', 'wordPop', 'typewriter', 'wipe', 'zoomBlur', 'stamp', 'bounce'];
+  const TEXT_ANIMATIONS = ['pop', 'slideUp', 'slideSide', 'wordPop', 'typewriter', 'wipe', 'zoomBlur', 'stamp', 'bounce', 'caption'];
 
   const S = {
     projects: [], project: null,
@@ -1240,11 +1240,12 @@
     const fx = clip.effects || {};
     const pw = Number(S.project.settings.width) || 1920;
     const ph = Number(S.project.settings.height) || 1080;
-    const size = (Number(fx.fontSize) || Math.round(ph / 13)) * rect.scale;
+    const anim = String(fx.animation || '');
+    const size = (Number(fx.fontSize) || Math.round(ph * (anim === 'caption' ? 0.105 : 1 / 13))) * rect.scale;
     const color = /^#[0-9a-f]{6}$/i.test(String(fx.color || '')) ? fx.color : '#ffffff';
     const align = fx.align === 'left' || fx.align === 'right' ? fx.align : 'center';
     const x = fx.x == null ? rect.x + rect.w / 2 : rect.x + Number(fx.x) * rect.scale;
-    const y = fx.y == null ? rect.y + rect.h * 0.84 : rect.y + Number(fx.y) * rect.scale;
+    const y = fx.y == null ? rect.y + rect.h * (anim === 'caption' ? 0.66 : 0.84) : rect.y + Number(fx.y) * rect.scale;
     ctx.font = `${fx.fontWeight || 700} ${Math.max(10, size)}px ${fx.fontFamily || 'system-ui, sans-serif'}`;
     ctx.textBaseline = 'middle';
     ctx.textAlign = align;
@@ -1257,7 +1258,6 @@
     bx = clamp(bx, rect.x, rect.x + rect.w);
     const cy = clamp(y, rect.y + lh / 2, rect.y + rect.h - lh * (lines.length - 0.5));
     const totalH = lh * lines.length;
-    const anim = String(fx.animation || '');
     const dur = Math.max(MIN_DUR, clipDur(clip));
     const local = clamp(S.currentTime - Number(clip.start || 0), 0, dur);
     const t = clamp(local / 0.45, 0, 1);
@@ -1270,6 +1270,10 @@
     else if (anim === 'zoomBlur') scale = 1.5 - 0.5 * e;
     else if (anim === 'stamp') { scale = 2.6 - 1.6 * e; rot = (-6 + 3 * e) * Math.PI / 180; }
     else if (anim === 'bounce') dy = -260 * (1 - e) * rect.scale;
+    else if (anim === 'caption') {
+      if (local < 0.09) scale = 0.72 + 0.36 * clamp(local / 0.09, 0, 1);
+      else if (local < 0.17) scale = 1.08 - 0.08 * clamp((local - 0.09) / 0.08, 0, 1);
+    }
     if (alpha <= 0.01) return;
     ctx.save();
     ctx.translate(x, cy);

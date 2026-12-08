@@ -364,3 +364,22 @@ test('autoforge-editor: kinetic overlays become animated Editor text clips', () 
   assert.ok(text.every((c) => c.effects.bg === ''));
   assert.ok(!text.some((c) => c.text === 'Title'), 'the title card is replaced by the hook phrase');
 });
+
+test('autoforge-editor: words-mode caption overlays keep the caption animation and comic fill', () => {
+  const made = [];
+  const { buildEditorProject } = require('../lib/autoforge-editor');
+  buildEditorProject({
+    idea: 'x', slug: 'x', script: '# Title',
+    plan: { cuts: [{ file: 'a.mp4', start: 0, dur: 4 }], total: 4, fps: 30 },
+    audio: 'v.mp3', voiceDuration: 4,
+    overlays: [
+      { start: 0.2, end: 1.0, text: 'মহাকাশ', style: 'caption', look: 'comic' },
+      { start: 1.0, end: 1.8, text: 'কীভাবে', style: 'caption', look: 'comic', color: '#00ff88' },
+    ],
+    projects: { create: (o) => { made.push(o); return { id: o.id }; } },
+  });
+  const text = made[0].clips.filter((c) => c.trackId === 'text');
+  assert.deepEqual(text.map((c) => c.effects.animation), ['caption', 'caption']);
+  assert.deepEqual(text.map((c) => c.effects.color), ['#ffe500', '#00ff88']);
+  assert.ok(text.every((c) => c.effects.bg === ''));
+});

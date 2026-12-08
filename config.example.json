@@ -119,6 +119,9 @@
   },
   "textAnimation": {
     "enabled": true,
+    "mode": "words",
+    "wordsPerCaption": 2,
+    "captionLook": "comic",
     "every": 2,
     "maxSeconds": 3.2,
     "maxWords": 6,

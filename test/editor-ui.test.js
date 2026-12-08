@@ -52,8 +52,10 @@ test('editor UI: render/export controls and progress are wired', () => {
 
 test('editor UI: text clips expose the kinetic animation styles', () => {
   assert.match(editor, /const TEXT_ANIMATIONS = \[/);
+  assert.match(editor, /const TEXT_ANIMATIONS = \[[^\]]*'caption'[^\]]*\]/);
   assert.match(editor, /data-fx="animation"/);
   assert.match(editor, /fx\.animation/);
+  assert.match(editor, /anim === 'caption'/);
 });
 
 test('editor page: chat header opens the Editor (no Auto-Forge button), dock + Auto tab exist', () => {

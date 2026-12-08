@@ -24,7 +24,7 @@ test('phraseFrom keeps complete short sentences and clauses, and marks cut-off o
 });
 
 test('planOverlays writes phrases in the narration language, with a style each and no overlap', async () => {
-  const plan = await kt.planOverlays({ timed, cfg: { textAnimation: { llm: false, every: 1 } } });
+  const plan = await kt.planOverlays({ timed, cfg: { textAnimation: { mode: 'phrases', llm: false, every: 1 } } });
   assert.ok(plan.length >= 2);
   for (const p of plan) {
     assert.equal(kt.detectScript(p.text).id, 'bengali');         // never translated
@@ -37,7 +37,7 @@ test('planOverlays writes phrases in the narration language, with a style each a
 
 test('a model answer in the wrong language is ignored', async () => {
   const sendChat = async () => ({ text: '[{"i":1,"text":"How space works","style":"stamp"},{"i":2,"text":"১৫ কোটি কিলোমিটার","style":"stamp"}]' });
-  const plan = await kt.planOverlays({ timed, cfg: { textAnimation: { every: 1 } }, sendChat, provider: {}, model: 'm' });
+  const plan = await kt.planOverlays({ timed, cfg: { textAnimation: { mode: 'phrases', every: 1 } }, sendChat, provider: {}, model: 'm' });
   const first = plan.find((p) => p.line === 0);
   assert.equal(kt.detectScript(first.text).id, 'bengali');        // English reply rejected → the sentence's own words
   assert.equal(plan.find((p) => p.line === 1).text, '১৫ কোটি কিলোমিটার');
@@ -46,7 +46,7 @@ test('a model answer in the wrong language is ignored', async () => {
 
 test('complex scripts never get a per-letter typewriter', async () => {
   const sendChat = async () => ({ text: '[{"i":1,"text":"মহাকাশ","style":"typewriter"}]' });
-  const plan = await kt.planOverlays({ timed: [timed[0]], cfg: { textAnimation: {} }, sendChat, provider: {}, model: 'm' });
+  const plan = await kt.planOverlays({ timed: [timed[0]], cfg: { textAnimation: { mode: 'phrases' } }, sendChat, provider: {}, model: 'm' });
   assert.equal(plan[0].style, 'wordPop');
 });
 
@@ -73,4 +73,18 @@ test('text cannot inject ASS override tags', () => {
   const out = kt.buildAss([{ start: 0, end: 2, text: 'hi {\\fs999} \\N there', style: 'pop' }], { aspect: '16:9' });
   const body = out.ass.split('\n').find((l) => l.startsWith('Dialogue:')).split('}').pop();
   assert.ok(!body.includes('{') && !body.includes('\\fs999'));
+});
+
+test('words mode (default): 1–3 word comic captions follow each other across every sentence, in the narration language', async () => {
+  const plan = await kt.planOverlays({ timed, cfg: { textAnimation: { wordsPerCaption: 2 } } });
+  assert.ok(plan.length > timed.length, 'more chunks than sentences');
+  for (const o of plan) {
+    assert.equal(o.style, 'caption');
+    assert.equal(o.look, 'comic');
+    assert.ok(o.text.split(/\s+/).length <= 2);
+    assert.ok(o.end > o.start);
+  }
+  for (let i = 1; i < plan.length; i++) assert.ok(plan[i].start >= plan[i - 1].end - 0.002, 'no overlap');
+  const built = kt.buildAss(plan, { aspect: '9:16' });
+  assert.ok(built && /Dialogue:.*\\1c&H00E5FF&/.test(built.ass), 'yellow comic fill');
 });

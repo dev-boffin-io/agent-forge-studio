@@ -831,10 +831,11 @@ _ASS_SCRIPTS = (
      ("Noto Sans", "DejaVu Sans"), False, False),
 )
 _ASS_LATIN = ("latin", None, "en", ("Noto Sans", "DejaVu Sans", "Arial"), False, False)
-_ASS_ANIMATIONS = {"pop", "slideUp", "slideSide", "wordPop", "typewriter", "wipe", "zoomBlur", "stamp", "bounce"}
+_ASS_ANIMATIONS = {"pop", "slideUp", "slideSide", "wordPop", "typewriter", "wipe", "zoomBlur", "stamp", "bounce", "caption"}
 _ASS_SIZE_FRACTION = {
     "pop": 0.095, "zoomBlur": 0.09, "stamp": 0.12, "bounce": 0.085,
     "wordPop": 0.08, "typewriter": 0.075, "slideUp": 0.075, "slideSide": 0.075, "wipe": 0.075,
+    "caption": 0.105,
 }
 _ASS_ACCENTS = ("&H00D7FF", "&HFFE600", "&H66FF99", "&HB36BFF", "&H4DA6FF")
 
@@ -935,7 +936,7 @@ def project_text_ass(layout: dict, clips: list[dict] | None = None) -> str | Non
         styles.append(_ass_style(f"T{i}", font, size, primary, secondary, back, border, outline, shadow))
 
         x = _number(fx.get("x"), design_w / 2)
-        y = _number(fx.get("y"), design_h * 0.84)
+        y = _number(fx.get("y"), design_h * (0.66 if anim == "caption" else 0.84))
         align = fx.get("align") if fx.get("align") in ("left", "right") else "center"
         an = 4 if align == "left" else 6 if align == "right" else 5
         tags = [f"\\an{an}", f"\\pos({round(x)},{round(y)})"]
@@ -975,6 +976,9 @@ def project_text_ass(layout: dict, clips: list[dict] | None = None) -> str | Non
             per = max(8, min(45, int((min(dur * 0.65, 2.2) * 100) / max(1, len(words)))))
             tags.append(f"\\fad(0,{fout})")
             body = " ".join(f"{{\\k{per}}}{_ass_escape(w)}" for w in words)
+        elif anim == "caption":
+            tags += ["\\fscx72", "\\fscy72",
+                     "\\t(0,90,\\fscx108\\fscy108)", "\\t(90,170,\\fscx100\\fscy100)"]
         elif fx.get("opacity") is not None:
             alpha = round((1 - max(0.0, min(1.0, _number(fx.get("opacity"), 1.0)))) * 255)
             tags.append(f"\\alpha&H{alpha:02X}&")

@@ -136,6 +136,22 @@ class PureTests(unittest.TestCase):
         self.assertIn("\\k", ass)
         self.assertNotRegex(ass, r":60\.")
 
+    def test_project_text_ass_caption_animation(self):
+        project = {
+            "settings": {"fps": 30, "aspect": "9:16", "width": 1080, "height": 1920},
+            "tracks": [{"id": "t", "type": "text", "volume": 1}],
+            "clips": [{
+                "id": "c1", "trackId": "t", "type": "text", "start": 0.5, "in": 0, "out": 1, "speed": 1,
+                "text": "50% FASTER", "effects": {"animation": "caption", "bg": ""},
+            }],
+        }
+        layout = core.project_layout(project, 360)
+        ass = core.project_text_ass(layout)
+        self.assertIn("\\fscx72", ass)
+        self.assertIn("\\t(0,90,\\fscx108\\fscy108)", ass)
+        self.assertIn("\\pos(540,1267)", ass)                 # centred, 0.66 of the 1920px height
+        self.assertNotRegex(ass, r"\\k\d+")                 # one chunk, not a word-by-word reveal
+
     def test_hidden_audio_track_is_not_mixed(self):
         project = {
             "settings": {"fps": 24, "aspect": "16:9", "resolution": 360, "sampleRate": 44100},
