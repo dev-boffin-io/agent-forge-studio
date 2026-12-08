@@ -115,7 +115,8 @@
     "orientation": "",
     "maxClips": 90,
     "perLine": 2,
-    "cutSeconds": 2.6
+    "cutSeconds": 2.6,
+    "visionBudgetSeconds": 180
   },
   "textAnimation": {
     "enabled": true,

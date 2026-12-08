@@ -83,3 +83,20 @@ test('queries stay aligned with their sentence after short lines were merged', a
   assert.equal(last.file, 'volcano.mp4');
   assert.equal(r.lines[0].file, 'sea.mp4');
 });
+
+test('matchFootage reports progress per sentence and gives up on a vision model that keeps failing', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const { execSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-'));
+  execSync(`ffmpeg -y -v error -f lavfi -i testsrc=s=320x180:d=8:r=30 -pix_fmt yuv420p ${dir}/c.mp4`);
+  let calls = 0;
+  const vision = { provider: {}, model: 'x', sendChat: async () => { calls++; throw new Error('timeout'); } };
+  const seen = [];
+  const lines = [1, 2, 3, 4, 5, 6].map((n) => `Spoken sentence number ${n} that is long enough to need its own shot.`);
+  const r = await fm.matchFootage({ lines, shots: [{ file: `${dir}/c.mp4`, duration: 8 }], total: 24, fps: 30, framesDir: dir + '/frames', vision, onProgress: (p) => seen.push(p) });
+  assert.ok(calls <= 3, `vision stopped after repeated failures (calls=${calls})`);
+  assert.equal(r.report.method, 'metadata');
+  assert.equal(r.report.visionStopped, true);
+  assert.ok(seen.some((p) => p.phase === 'match' && p.total === 6), 'a progress event per sentence');
+  assert.equal(seen[seen.length - 1].done, 6);
+});
