@@ -355,3 +355,38 @@ libass (`overlayAss`), which shapes Bengali / Hindi / Arabic correctly. It needs
 
 Without a font that covers the script the overlay is skipped with a warning instead of drawing empty boxes. Turn it
 off with `"textAnimation": {"enabled": false}`; change the pace with `"stockFootage": {"cutSeconds": 2}`.
+
+### Animated text + image layers (transparent, any colour, or over a video)
+
+`layer_render` (wait), `layer_start` + `layer_status` (background job) and `layer_merge` render animated **text and
+images** to frames and merge them into one file — locally with ffmpeg, no worker needed (text needs ffmpeg built with
+libass; Bengali/Hindi/Arabic need a font, see above).
+
+| background | meaning | output formats |
+|---|---|---|
+| `"transparent"` (default) | colourless, real alpha channel | `webm` (VP9 + alpha, small), `mov` (ProRes 4444, large, editor-friendly), `png-seq` (folder of RGBA `frame_00001.png` … + `layer.json`) |
+| `"#1a2a6c"`, `"navy"` … | any solid colour | `mp4` (default), `webm`, `mov`, `png-seq` |
+| `over: "clips/a.mp4"` | burned onto an existing video (size/fps kept, audio copied) | `mp4` (default), `mov`, `webm`, `png-seq` |
+
+* **Text** — `texts: [{text, start, end, style, look, color, x, y, size}]`. `style` is one of the nine animations
+  (`pop`, `slideUp`, `slideSide`, `wordPop`, `typewriter`, `wipe`, `zoomBlur`, `stamp`, `bounce`); `look` is the graphic
+  style: `clean` (default), `neon` (glow), `comic`, `gold`, `retro`. `x`/`y` place the text (0..1 of the frame), `color`
+  overrides the fill, `size` scales it. A per-letter `typewriter` is switched to `wordPop` for Bengali & co.
+* **Images** — `images: [{file, start, end, x, y, width, animation, opacity}]` (png/jpg/webp/gif; convert SVG first with
+  `graphics_render`). `animation`: `fade` (default), `none`, `zoomIn`, `pop`, `kenburns`, `float`, `slideFromLeft` /
+  `Right` / `Top` / `Bottom`. Text is always drawn above the images.
+* **Size** — `aspect` (`16:9`, `9:16`, `1:1`, `4:5`), `resolution` (short side in px, default 1080; 720 renders about
+  twice as fast), `fps`, `duration`; with `over` the video's own size/fps/length are used.
+* **How transparency works** — libass cannot write an alpha channel, so the text is rendered once on black and once on
+  white and the alpha is recovered from the difference (`alpha = 1 − (white − black)/255`). That is exact for
+  antialiased, blurred and fading text. MP4 cannot hold alpha: asking for it is an error that names the formats that can.
+* **`layer_merge`** puts a finished `.webm` / `.mov` / png folder on a video (`start`, `x`, `y`, `fit`).
+* **During Auto-Forge** set `"textAnimation": {"exportLayer": "webm"}` (or `mov` / `png-seq`) to also get the video's
+  animated text as a transparent layer next to the final MP4 (`artifacts.textLayer`).
+
+```json
+{ "texts": [{"text": "50% FASTER", "start": 1, "end": 3.5, "style": "stamp", "look": "comic", "y": 0.3}],
+  "images": [{"file": "assets/logo.png", "x": 0.85, "y": 0.15, "width": 0.14, "animation": "pop"}],
+  "background": "transparent", "format": "webm", "resolution": 720, "name": "intro" }
+```
+Files are written under `layers/` unless `out` is given. Everything runs inside the workspace; paths outside it are refused.
