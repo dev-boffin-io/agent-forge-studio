@@ -58,6 +58,11 @@ jobs:
         run: |
           pip install -r requirements.txt httpx
           python -m unittest test_core test_scene test_api
+      - name: blender worker
+        working-directory: workers/blender
+        run: |
+          pip install -r requirements.txt httpx
+          python -m unittest test_core test_driver test_api
 
   build:
     needs: [check, workers]

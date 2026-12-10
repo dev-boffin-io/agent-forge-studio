@@ -217,7 +217,7 @@ or hitting the wait timeout cancels the job on the server; if a job was left stu
 
 ## Video creation (Auto-Forge) — workers
 
-Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH (an optional **graphics** worker makes vector images / GIFs / story scenes — see below)
+Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH (optional extras: a **graphics** worker for vector images / GIFs / story scenes and a **blender** worker for 3D shots — see below)
 (`pkg install ffmpeg` on Termux, `apt install ffmpeg` on Debian).
 
 ```bash
@@ -225,6 +225,7 @@ cd workers/tts      && pip install -r requirements.txt && uvicorn main:app --hos
 cd workers/render   && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8102
 cd workers/captions && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8103
 cd workers/graphics && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8104   # optional
+cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8105   # optional: 3D / cinematic (needs Blender)
 ```
 
 - **Voice / languages** — each sentence's language is detected from its script and spoken with a
@@ -285,6 +286,21 @@ cd workers/graphics && pip install -r requirements.txt && uvicorn main:app --hos
   effects (dust, fireflies, rain, snow, sparkles, vignette) and a camera push/pan. Output is mp4/webm/gif/webp/png/svg. It needs
   `cairosvg` (or rsvg-convert) for gradients and transforms: without it the worker falls back to the basic renderer and only
   draws flat shapes. See `skills/yt-scene/SKILL.md`.
+- **3D / cinematic / VFX (optional Blender worker)** — `workers/blender` (port 8105) renders real 3D shots with headless Blender and
+  encodes them with ffmpeg. Tools: `blender_render` (waits), `blender_start` + `blender_status` (background job, `cancel: true` stops
+  it), `blender_info` (Blender version + GPU devices). Describe a shot as a JSON `scene` (primitives, text, imported
+  `.glb/.gltf/.obj/.fbx/.blend`, lights, a camera with `lookAt`, `orbit`, dolly keyframes and depth of field, background, ground),
+  or give a `bpy` `script`, or an existing `blendFile`. Output: `mp4` / `webm` / `mov` (transparent webm/mov for layering over
+  footage), `png-seq`, or a still. The generated `.blend` is kept beside the output so a shot can be edited and re-rendered.
+  **GPU when there is one, CPU when there is not:** Cycles backends OPTIX → CUDA → HIP → METAL → ONEAPI are tried in that order; with
+  none the worker uses a CPU profile (fewer samples, adaptive sampling, denoising, 720p default). `quality` is `draft` /
+  `balanced` / `high`; `budgetMinutes` lowers samples frame by frame so the render fits the time you can spend.
+  Android/Termux (proot) has no GPU access for Blender, so there it is CPU-only: use `draft` and short clips, or run the Blender
+  worker on a PC with a GPU and set `workers.blender` to its URL (like every worker it receives absolute paths, so the workspace
+  folder must be visible at the same path on both machines, e.g. a shared/synced folder). For flat 2D story art keep using `scene_render` (much faster).
+  Setup: `apt install blender ffmpeg` (or the Blender installer, or `YT_BLENDER_BIN`), then
+  `cd workers/blender && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8105`. See
+  `workers/blender/README.md` and `skills/yt-blender/SKILL.md`. Tests: `cd workers/blender && python -m unittest discover`.
 - **Live progress, timeline review and cancel** — the render worker reports `stage` / `detail` /
   `progress` (probing → encoding `segment 12/48` → joining → audio → done) and the Auto-Forge panel
   shows it as a bar. Start Auto-Forge and answer OK to *“Pause before the render so you can edit the
