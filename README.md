@@ -217,7 +217,7 @@ or hitting the wait timeout cancels the job on the server; if a job was left stu
 
 ## Video creation (Auto-Forge) — workers
 
-Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH (a fourth, optional **graphics** worker makes vector images / GIFs — see below)
+Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH (an optional **graphics** worker makes vector images / GIFs / story scenes — see below)
 (`pkg install ffmpeg` on Termux, `apt install ffmpeg` on Debian).
 
 ```bash
@@ -278,6 +278,13 @@ cd workers/graphics && pip install -r requirements.txt && uvicorn main:app --hos
   for the fallback renderer). Knobs: `YT_GRAPHICS_RENDERER` (force one), `YT_GRAPHICS_JOBS` (default 2), `YT_GRAPHICS_MAX_PX`
   (4096), `YT_GRAPHICS_MAX_FRAMES` (300), `YT_GRAPHICS_TIMEOUT`, `YT_GRAPHICS_OUT_DIR`; Studio config: `workers.graphics`,
   `graphicsTimeoutMs`. Tests: `cd workers/graphics && python -m unittest test_core test_api`.
+
+  **`scene_render`** (graphics worker, `workers/graphics/scene_kit.py`) builds finished, animated story visuals from a short JSON
+  description: 9 background presets × day/dusk/night with parallax, characters (hair styles, expressions, blinking, walk cycle,
+  poses, keyframe tracks), props (opening treasure chest, self-drawing treasure map, torch, lamp, door, key, book, house, tree),
+  effects (dust, fireflies, rain, snow, sparkles, vignette) and a camera push/pan. Output is mp4/webm/gif/webp/png/svg. It needs
+  `cairosvg` (or rsvg-convert) for gradients and transforms: without it the worker falls back to the basic renderer and only
+  draws flat shapes. See `skills/yt-scene/SKILL.md`.
 - **Live progress, timeline review and cancel** — the render worker reports `stage` / `detail` /
   `progress` (probing → encoding `segment 12/48` → joining → audio → done) and the Auto-Forge panel
   shows it as a bar. Start Auto-Forge and answer OK to *“Pause before the render so you can edit the

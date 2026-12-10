@@ -33,6 +33,9 @@ class GraphicsReq(BaseModel):
     shapes: dict | None = None          # {width,height,background,shapes:[{type,...}]} -> built into SVG
     file: str | None = None             # path to an .svg or raster image to convert
     frames: list[str] | None = None     # SVG markup / .svg paths / raster paths -> animated gif/webp
+    scene: dict | None = None           # high-level scene (see scene_kit.py) -> png/gif/webp/mp4/webm
+    at: float | None = None             # scene still: second to capture (default ~45% of duration)
+    animate: bool | None = None         # scene + webp: animated instead of a still
     out: str | None = None              # output path (extension is fixed up to match `format`)
     format: str | None = None           # svg | png | jpg | jpeg | webp | gif (default: from `out`, else png)
     width: int | None = None
@@ -54,7 +57,7 @@ def _job(req: GraphicsReq, update) -> dict:
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "renderers": core.available_renderers(), "formats": ["svg", *core.RASTER_FORMATS],
+    return {"ok": True, "renderers": core.available_renderers(), "formats": ["svg", *core.RASTER_FORMATS, *core.VIDEO_FORMATS],
             "maxPx": core.MAX_PX, "maxFrames": core.MAX_FRAMES, "jobs": _JOBS.snapshot()}
 
 

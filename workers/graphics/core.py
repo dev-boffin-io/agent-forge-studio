@@ -7,6 +7,8 @@ Sources (one of):
   shapes  a simple JSON scene ({width,height,background,shapes:[...]}) that is turned into SVG
   file    path to an .svg or a raster image (png/jpg/webp/gif) to convert
   frames  list of SVG markup / .svg paths / raster paths -> animated GIF or WEBP
+  scene   a high-level scene (background preset, characters, props, map, effects, camera) -> png / gif / webp / mp4 / webm
+         (see scene_kit.py; far richer than hand-written SVG)
 An `svg` containing {{t}} / {{i}} / {{n}} / {{expr}} placeholders is also animated (gif/webp), one frame per step.
 
 Rasterizers are tried in order: cairosvg, rsvg-convert, inkscape, ImageMagick, then a small built-in Pillow
@@ -32,6 +34,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont
 SVG_NS = "http://www.w3.org/2000/svg"
 RASTER_FORMATS = {"png": "PNG", "jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP", "gif": "GIF"}
 ANIMATED_FORMATS = ("gif", "webp")
+VIDEO_FORMATS = ("mp4", "webm")  # `scene` source only
 MAX_PX = int(os.environ.get("YT_GRAPHICS_MAX_PX", "4096"))
 MAX_FRAMES = int(os.environ.get("YT_GRAPHICS_MAX_FRAMES", "300"))
 MAX_SVG_BYTES = int(os.environ.get("YT_GRAPHICS_MAX_SVG_BYTES", str(2 * 1024 * 1024)))
@@ -466,8 +469,10 @@ def _norm_format(req: dict) -> str:
     if not fmt and req.get("out"):
         fmt = Path(str(req["out"])).suffix.lower().lstrip(".")
     fmt = fmt or "png"
+    if fmt in VIDEO_FORMATS and req.get("scene"):
+        return fmt
     if fmt not in RASTER_FORMATS and fmt != "svg":
-        raise GraphicsError(f"unsupported format {fmt!r} (use svg, png, jpg, jpeg, webp, gif)", 422)
+        raise GraphicsError(f"unsupported format {fmt!r} (use svg, png, jpg, jpeg, webp, gif; mp4/webm for a scene)", 422)
     return fmt
 
 
@@ -586,6 +591,72 @@ def _frame_count(req: dict) -> int:
     return n
 
 
+def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnings: list) -> dict:
+    """Render a scene_kit scene: still frame (png/jpg/webp/svg at `at` seconds) or animation (gif/webp/mp4/webm)."""
+    import scene_kit
+
+    scene = req["scene"]
+    if not isinstance(scene, dict):
+        raise GraphicsError("scene must be an object", 422)
+    dur = max(0.5, min(60.0, float(scene.get("duration") or req.get("duration") or 5)))
+    scene = dict(scene, duration=dur)
+    fps = max(1.0, min(30.0, float(scene.get("fps") or req.get("fps") or 24)))
+    tw = int(req.get("width") or scene.get("width") or 1280)
+    th = int(req.get("height") or round(tw * 9 / 16))
+    if tw > MAX_PX or th > MAX_PX or tw < 16 or th < 16:
+        raise GraphicsError(f"scene size {tw}x{th} is outside 16..{MAX_PX}", 422)
+    scene["width"], scene["height"] = tw, th
+    if fmt in ("svg", "png", "jpg", "jpeg") or (fmt == "webp" and not req.get("animate")):
+        at = float(req.get("at") if req.get("at") is not None else min(dur * 0.45, dur))
+        svg = sanitize_svg(scene_kit.build_scene_svg(scene, at))
+        if fmt == "svg":
+            _atomic_write(dst, lambda t: t.write_text(svg, encoding="utf-8"))
+            return {"out": str(dst), "svg": str(dst), "format": "svg", "width": tw, "height": th, "bytes": dst.stat().st_size,
+                    "frames": 1, "renderer": None, "warnings": warnings}
+        im, used = rasterize(svg, tw, th, tmp, cancel, warnings)
+        _save_still(im, fmt, dst, req)
+        return {"out": str(dst), "svg": None, "format": fmt, "width": tw, "height": th, "bytes": dst.stat().st_size,
+                "frames": 1, "renderer": used, "warnings": warnings}
+    n = int(round(dur * fps))
+    if n > MAX_FRAMES * 4 and fmt in VIDEO_FORMATS:
+        raise GraphicsError(f"{n} frames is too many (max {MAX_FRAMES * 4})", 422)
+    if fmt in ANIMATED_FORMATS and n > MAX_FRAMES:
+        raise GraphicsError(f"{n} frames exceeds {MAX_FRAMES} for {fmt}; lower fps/duration or use mp4", 422)
+    if available_renderers() == ["pillow-basic"]:
+        warnings.append("no full SVG renderer installed: scenes need cairosvg or rsvg-convert (pip install cairosvg) to look right")
+    used = ""
+    frames_dir = tmp / "fr"
+    frames_dir.mkdir()
+    pil_frames: list[Image.Image] = []
+    for i in range(n):
+        _check(cancel)
+        svg = sanitize_svg(scene_kit.build_scene_svg(scene, i / fps))
+        im, used = rasterize(svg, tw, th, tmp, cancel, warnings)
+        if fmt in VIDEO_FORMATS:
+            im.convert("RGB").save(frames_dir / f"f{i:05d}.png")
+        else:
+            pil_frames.append(im)
+        update(0.05 + 0.85 * (i + 1) / n, "frames", f"frame {i + 1}/{n}")
+    update(0.92, "encode", fmt)
+    if fmt in VIDEO_FORMATS:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise GraphicsError("ffmpeg is required for mp4/webm scene output", 503)
+        codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"] if fmt == "mp4" \
+            else ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0"]
+        tmp_out = dst.with_name(dst.stem + ".part" + dst.suffix)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        code, _, err = _run_cmd([ffmpeg, "-y", "-v", "error", "-framerate", str(fps), "-i", str(frames_dir / "f%05d.png"),
+                                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *codec, str(tmp_out)], cancel)
+        if code != 0:
+            raise GraphicsError(f"ffmpeg failed: {_tail(err)}", 500)
+        os.replace(tmp_out, dst)
+    else:
+        _save_animation(pil_frames, fmt, dst, dict(req, fps=fps))
+    return {"out": str(dst), "svg": None, "format": fmt, "width": tw, "height": th, "bytes": dst.stat().st_size,
+            "frames": n, "fps": fps, "duration": dur, "renderer": used, "warnings": warnings}
+
+
 def run(req: dict, update=None) -> dict:
     """Execute one graphics request and return its result dict. `update(progress, stage, detail)` reports progress."""
     update = update or (lambda *a, **k: None)
@@ -593,14 +664,17 @@ def run(req: dict, update=None) -> dict:
     warnings: list[str] = []
     fmt = _norm_format(req)
     dst = _out_path(req, fmt)
-    given = [k for k in ("svg", "shapes", "file", "frames") if req.get(k)]
+    given = [k for k in ("svg", "shapes", "file", "frames", "scene") if req.get(k)]
     if len(given) != 1:
-        raise GraphicsError("give exactly one of svg, shapes, file or frames", 422)
+        raise GraphicsError("give exactly one of svg, shapes, file, frames or scene", 422)
     source = given[0]
 
     with tempfile.TemporaryDirectory(prefix="ytforge-graphics-") as td:
         tmp = Path(td)
         update(0.1, "prepare")
+
+        if source == "scene":
+            return _run_scene(req, fmt, dst, tmp, update, cancel, warnings)
 
         # ---- multi-frame (explicit frames, or an svg with {{t}} placeholders -> gif/webp)
         animated = source == "frames" or (source == "svg" and fmt in ANIMATED_FORMATS and _TPL.search(req["svg"]) is not None)

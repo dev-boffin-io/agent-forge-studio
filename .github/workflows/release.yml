@@ -57,7 +57,7 @@ jobs:
         working-directory: workers/graphics
         run: |
           pip install -r requirements.txt httpx
-          python -m unittest test_core test_api
+          python -m unittest test_core test_scene test_api
 
   build:
     needs: [check, workers]
