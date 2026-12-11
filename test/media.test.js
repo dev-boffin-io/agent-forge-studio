@@ -149,6 +149,55 @@ test('tools: tts_synth POSTs to the TTS worker and returns the real audio', asyn
   });
 });
 
+test('tools: tts_synth passes the voice type, emotion and music request to the worker', async () => {
+  await withMockFetch(async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    assert.equal(b.gender, 'male');
+    assert.equal(b.age, 'elder');
+    assert.equal(b.emotion, 'sad');
+    assert.equal(b.intensity, 0.8);
+    assert.equal(b.expressive, true);
+    assert.equal(b.music, 'auto');
+    return jsonResponse({ audio: '/abs/v.mp3', mix: '/abs/v.mix.mp3', music: { audio: '/abs/v.music.mp3', mood: 'sad' }, duration: 4 });
+  }, async () => {
+    const res = await tools.executeTool('tts_synth', JSON.stringify({ text: '[sad] hello', gender: 'male', age: 'elder', emotion: 'sad', intensity: 0.8, expressive: true, music: 'auto' }), { cfg: {} });
+    assert.equal(res.error, false);
+    assert.equal(JSON.parse(res.content).music.mood, 'sad');
+  });
+});
+
+test('tools: tts_dialogue sends the cast to /dialogue and needs lines', async () => {
+  await withMockFetch(async (url, opts) => {
+    assert.ok(String(url).endsWith('/dialogue'), `route: ${url}`);
+    const b = JSON.parse(opts.body);
+    assert.equal(b.lines.length, 2);
+    assert.equal(b.cast.dadu.age, 'elder');
+    return jsonResponse({ audio: '/abs/d.mp3', duration: 5, lines: [{ speaker: 'dadu', start: 0, end: 2 }, { speaker: 'khuku', start: 2.3, end: 4 }] });
+  }, async () => {
+    const lines = [{ speaker: 'dadu', text: 'Come here.' }, { speaker: 'khuku', text: 'Coming!', emotion: 'happy' }];
+    const res = await tools.executeTool('tts_dialogue', JSON.stringify({ lines, cast: { dadu: { gender: 'male', age: 'elder' } } }), { cfg: {} });
+    assert.equal(res.error, false);
+    assert.equal(JSON.parse(res.content).lines[1].speaker, 'khuku');
+    const bad = await tools.executeTool('tts_dialogue', JSON.stringify({ lines: [] }), { cfg: {} });
+    assert.equal(bad.error, true);
+  });
+});
+
+test('tools: music_generate asks the worker for a mood or sections and rejects an empty request', async () => {
+  await withMockFetch(async (url, opts) => {
+    assert.ok(String(url).endsWith('/music'), `route: ${url}`);
+    const b = JSON.parse(opts.body);
+    assert.deepEqual(b.sections.map((s) => s.mood), ['calm', 'scary']);
+    return jsonResponse({ audio: '/abs/m.mp3', duration: 20, mood: 'calm', sections: b.sections });
+  }, async () => {
+    const res = await tools.executeTool('music_generate', JSON.stringify({ sections: [{ mood: 'calm', seconds: 10 }, { mood: 'scary', seconds: 10 }] }), { cfg: {} });
+    assert.equal(res.error, false);
+    assert.equal(JSON.parse(res.content).duration, 20);
+    const bad = await tools.executeTool('music_generate', JSON.stringify({}), { cfg: {} });
+    assert.equal(bad.error, true);
+  });
+});
+
 test('tools: tts_synth surfaces a worker error instead of a stub', async () => {
   await withMockFetch(async () => ({ ok: false, status: 503, text: async () => 'edge-tts not installed', json: async () => ({}) }), async () => {
     const res = await tools.executeTool('tts_synth', JSON.stringify({ text: 'x' }), { cfg: {} });

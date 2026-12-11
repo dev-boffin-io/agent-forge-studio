@@ -233,6 +233,16 @@ cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --hos
   text needs a hint: `"voiceLang": "es"`. Force a single voice with `"ttsVoice"`, tune pacing with
   `"voiceRate"` / `"voicePitch"` / `"voiceVolume"` (default `-4%`, `+0Hz`, `+0%`), or override the
   voices with `YT_TTS_VOICES='{"bn":"bn-IN-TanishaaNeural"}'`. `GET /voices` lists the defaults.
+- **Voice types and emotions** — `tts_synth` / `tts_dialogue` take `gender` (male, female), `age` (child, young, adult,
+  elder) and `emotion` (happy, sad, angry, scared, whisper, calm, ... see `GET /voices`). Inline tags such as
+  `[sad] ... [happy:0.6] ... [pause:0.8]` change the feeling mid-speech; `expressive: true` guesses it per sentence.
+  A matching neural voice is chosen per language (a real child voice for English; other languages are pitch-shaped),
+  the emotion changes speed, pitch and loudness, and an ffmpeg chain adds age and mood (formant pitch shift, vibrato,
+  tremolo, band-limiting, drive). `tts_dialogue` voices a whole cast into one file with per-line timings. Settings:
+  `voiceGender`, `voiceAge`, `voiceEmotion`, `voiceExpressive`. These are neural TTS voices, not recorded actors.
+- **Generated music** — `music_generate` (and `music: "auto"` on the voice tools) composes original background music
+  for 12 moods locally, with crossfaded `sections` that follow the story. When `music/` has no files Auto-Forge
+  generates a track that fits the script (`music.generate`, `music.mood`). Simple synthesised underscore music, not a band.
 - **Background music** — drop royalty-free audio files in `music/` (or `assets/music/`). The
   renderer loops the track, fades it, and ducks it under the voice. Configure with `music` in
   Settings; original footage audio is always muted.

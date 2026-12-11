@@ -21,6 +21,16 @@ requests for the same text are served from the cache. Pass an explicit "out" to 
 The file only ever appears at its final path once it is complete (written aside, then renamed), so a
 reader — the render worker — can never open a half-written mp3.
 
+Expressive voices (all optional on /synth, so old requests behave exactly as before):
+    "gender": "male|female", "age": "child|young|adult|elder", "emotion": "happy|sad|angry|scared|whisper|...",
+    "intensity": 0..2, "semitones": -8..9, "expressive": true (guess an emotion per sentence), and inline
+    markup in the text: "[sad] ... [happy:0.6] ... [pause:0.8]".
+    POST /dialogue  -> several speakers in one file: {"lines": [{"speaker", "text", "emotion"?, ...}],
+                       "cast": {"dadu": {"gender": "male", "age": "elder"}}, "music": "auto"|{"mood","volume"}}
+                       Returns {"audio", "duration", "lines": [{start, end, ...}], "music"?, "mix"?}.
+    POST /music     -> {"mood": "sad", "seconds": 30} or {"sections": [{"mood","seconds"}]}: original background
+                       music generated locally (no files, no API key).
+
 Tuning (env): YT_TTS_PARALLEL (chunks synthesised at once, default 3), YT_TTS_RETRIES (default 3),
 YT_TTS_TIMEOUT (seconds per attempt, default 90).
 """
@@ -43,6 +53,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 import langvoice
+import musicgen
+import voicecast
 
 app = FastAPI(title="youtube-forge tts worker")
 
@@ -63,6 +75,50 @@ class TTSReq(BaseModel):
     pitch: str | None = None  # e.g. "+0Hz" (default YT_TTS_PITCH or +0Hz)
     volume: str | None = None # e.g. "+0%" (default YT_TTS_VOLUME or +0%)
     out: str | None = None    # absolute path for the .mp3; omit to use the cache dir
+    gender: str | None = None     # male | female (picks a matching neural voice, pitch-shifts when none exists)
+    age: str | None = None        # child | young | adult | elder
+    emotion: str | None = None    # happy, sad, angry, scared, whisper, ... (see GET /voices)
+    intensity: float | None = None  # 0..2, how strongly the emotion is played (default 1)
+    semitones: float | None = None  # extra pitch shift for a custom character voice
+    expressive: bool | None = None  # guess an emotion for every sentence from its words and punctuation
+    music: dict | str | bool | None = None  # also write background music (see /dialogue)
+
+
+class LineReq(BaseModel):
+    text: str
+    speaker: str | None = None
+    emotion: str | None = None
+    intensity: float | None = None
+    gender: str | None = None
+    age: str | None = None
+    voice: str | None = None
+    lang: str | None = None
+    rate: str | None = None
+    pitch: str | None = None
+    volume: str | None = None
+    semitones: float | None = None
+    pause: float | None = None    # seconds of silence after this line (default `gap`)
+
+
+class DialogueReq(BaseModel):
+    lines: list[LineReq]
+    cast: dict[str, dict] | None = None   # speaker -> {gender, age, voice, emotion, intensity, lang, rate, pitch, volume, semitones}
+    lang: str | None = None
+    expressive: bool | None = None
+    gap: float | None = None              # silence between speakers, seconds (default 0.3)
+    music: dict | str | bool | None = None  # true/"auto"/"sad"/{mood, volume, duck, sections}
+    out: str | None = None
+
+
+class MusicReq(BaseModel):
+    mood: str | None = None
+    text: str | None = None               # a script or idea: the mood is guessed from its words
+    seconds: float | None = None          # default 30
+    sections: list[dict] | None = None    # [{mood, seconds}] crossfaded one after another
+    seed: int | None = None
+    bpm: float | None = None
+    crossfade: float | None = None
+    out: str | None = None
 
 
 def _prosody(req: TTSReq) -> dict:
@@ -211,7 +267,9 @@ def health() -> dict:
 @app.get("/voices")
 def voices() -> dict:
     """The built-in native voice per language (overridable with YT_TTS_VOICES / YT_TTS_VOICE)."""
-    return {"voices": langvoice.VOICES}
+    return {"voices": langvoice.VOICES, "byGender": voicecast.VOICE_TABLE,
+            "emotions": sorted(voicecast.EMOTIONS), "ages": ["child", "young", "adult", "elder"],
+            "moods": sorted(musicgen.MOODS)}
 
 
 @app.post("/synth")
@@ -219,6 +277,8 @@ async def synth(req: TTSReq) -> dict:
     text = (req.text or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="text is required")
+    if _wants_profile(req):
+        return await _synth_expressive(req, text)
     chunks = langvoice.plan(text, req.lang)
     if not chunks:
         raise HTTPException(status_code=400, detail="text has nothing speakable (only punctuation?)")
@@ -270,3 +330,321 @@ async def synth(req: TTSReq) -> dict:
     if warnings:
         out["warnings"] = warnings
     return out
+
+
+# ============================================================================================ expressive voices
+def _wants_profile(req: TTSReq) -> bool:
+    if any([req.gender, req.age, req.emotion, req.expressive, req.semitones, req.music]):
+        return True
+    return any(seg["emotion"] or seg["pause"] for seg in voicecast.parse_markup(req.text or ""))
+
+
+def _voice_info(voice: str) -> tuple[str | None, bool]:
+    """(gender, is_child) of a voice that is in our table, else (None, False)."""
+    for table in voicecast.VOICE_TABLE.values():
+        for gender, names in table.items():
+            if voice in names:
+                return ("female" if gender == "child" else gender), gender == "child"
+    return None, False
+
+
+def _apply_af(path: Path, af: str) -> str | None:
+    """Run the effect chain over an mp3 in place. Returns a warning when it could not be applied."""
+    if not af:
+        return None
+    if not shutil.which("ffmpeg"):
+        return "ffmpeg is missing, so age / emotion audio effects were skipped"
+    staged = path.with_name(f".{path.stem}.fx.{uuid.uuid4().hex[:6]}.mp3")
+    try:
+        proc = subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(path), "-af", af, "-ar", "24000", "-ac", "1",
+                               "-c:a", "libmp3lame", "-b:a", "48k", str(staged)], capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0 or not staged.exists() or staged.stat().st_size == 0:
+            tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no output"]
+            return f"voice effects skipped ({tail[0]})"
+        os.replace(staged, path)
+        return None
+    except subprocess.TimeoutExpired:
+        return "voice effects timed out and were skipped"
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _silence(path: Path, seconds: float) -> None:
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", f"{seconds:.3f}",
+                    "-c:a", "libmp3lame", "-b:a", "48k", str(path)], capture_output=True, check=True, timeout=60)
+
+
+async def _synth_with_fallback(edge_tts, chunk: dict, voice: str, default: str, prosody: dict, part: Path, sem, warnings: list) -> str:
+    try:
+        await _synth_chunk(edge_tts, chunk, voice, prosody, part, sem)
+        return voice
+    except HTTPException:
+        if voice == default:
+            raise
+    msg = f"voice {voice} is not available on the service, used {default}"
+    if msg not in warnings:
+        warnings.append(msg)
+    await _synth_chunk(edge_tts, chunk, default, prosody, part, sem)
+    return default
+
+
+async def _render_segment(edge_tts, spec: dict, tmp: Path, tag: str, sem, warnings: list) -> dict:
+    chunks = langvoice.plan(spec["text"], spec.get("lang"))
+    if not chunks:
+        return {}
+    gender, age = voicecast.norm_gender(spec.get("gender")), voicecast.norm_age(spec.get("age"))
+    emotion = voicecast.norm_emotion(spec.get("emotion"))
+    base = {"rate": spec.get("rate") or os.environ.get("YT_TTS_RATE", "-4%"),
+            "pitch": spec.get("pitch") or os.environ.get("YT_TTS_PITCH", "+0Hz"),
+            "volume": spec.get("volume") or os.environ.get("YT_TTS_VOLUME", "+0%")}
+    parts: list[Path] = []
+    used: list[dict] = []
+    prosody_used: dict = {}
+    for j, chunk in enumerate(chunks):
+        default, _ = langvoice.voice_for(chunk["lang"], None)
+        if spec.get("voice") and spec["voice"].lower() != "auto":
+            voice, warn = langvoice.voice_for(chunk["lang"], spec["voice"])
+            vgender, child = _voice_info(voice)
+        else:
+            voice, vgender, child, warn = voicecast.pick_voice(chunk["lang"], gender, age, default, spec.get("variant", 0))
+        if warn and warn not in warnings:
+            warnings.append(warn)
+        prosody, fx = voicecast.shape(base, gender=gender, age=age, emotion=emotion, intensity=spec.get("intensity"),
+                                      voice_gender=vgender, child_voice=child, semitones=spec.get("semitones") or 0.0)
+        for key, rx, ex in (("rate", _RATE_RE, "-4%"), ("volume", _RATE_RE, "+0%"), ("pitch", _PITCH_RE, "+0Hz")):
+            if not rx.match(prosody[key]):
+                raise HTTPException(status_code=422, detail=f"invalid {key} {prosody[key]!r} (expected like {ex!r})")
+        part = tmp / f"{tag}c{j:03d}.mp3"
+        voice = await _synth_with_fallback(edge_tts, chunk, voice, default, prosody, part, sem, warnings)
+        w = await asyncio.to_thread(_apply_af, part, voicecast.audio_filter(fx))
+        if w and w not in warnings:
+            warnings.append(w)
+        parts.append(part)
+        used.append({"lang": chunk["lang"], "voice": voice, "chars": len(chunk["text"])})
+        prosody_used = prosody
+    out = tmp / f"{tag}.mp3"
+    mw = await asyncio.to_thread(merge_mp3, parts, out)
+    if mw and mw not in warnings:
+        warnings.append(mw)
+    return {"path": out, "chunks": used, "prosody": prosody_used, "emotion": emotion or "neutral", "age": age, "gender": gender}
+
+
+def _cast_variants(lines: list[dict], cast: dict) -> dict[str, int]:
+    """Two speakers with the same gender and age get different voices of that kind."""
+    seen: dict[tuple, list[str]] = {}
+    for ln in lines:
+        sp = ln.get("speaker") or ""
+        prof = {**(cast.get(sp) or {}), **{k: v for k, v in ln.items() if v is not None}}
+        key = (voicecast.norm_gender(prof.get("gender")), voicecast.norm_age(prof.get("age")))
+        bucket = seen.setdefault(key, [])
+        if sp not in bucket:
+            bucket.append(sp)
+    return {sp: bucket.index(sp) for bucket in seen.values() for sp in bucket}
+
+
+def _music_plan(timeline: list[dict], total: float, hint: str, default_mood: str | None) -> list[dict]:
+    """Follow the story: each line's emotion -> a mood; neutral lines keep the mood around them."""
+    fallback = musicgen.resolve_mood(default_mood, hint)
+    moods = [voicecast.EMOTION_TO_MOOD.get(t["emotion"]) for t in timeline]
+    cur = next((m for m in moods if m), fallback)
+    plan: list[dict] = []
+    for t, m in zip(timeline, moods):
+        cur = m or cur
+        if plan and plan[-1]["mood"] == cur:
+            plan[-1]["end"] = t["end"]
+        else:
+            plan.append({"mood": cur, "start": t["start"], "end": t["end"]})
+    if not plan:
+        return [{"mood": fallback, "seconds": total + 3.0}]
+    plan[0]["start"] = 0.0
+    plan[-1]["end"] = total + 3.0
+    out = []
+    for i, s in enumerate(plan):
+        nxt = plan[i + 1]["start"] if i + 1 < len(plan) else s["end"]
+        out.append({"mood": s["mood"], "seconds": round(max(3.0, nxt - s["start"]), 2)})
+    return out
+
+
+async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, cast: dict, target: Path, music) -> dict:
+    try:
+        import edge_tts
+    except ImportError as e:  # pragma: no cover
+        raise HTTPException(status_code=503, detail=f"edge-tts is not installed: {e}")
+    cast = cast or {}
+    variants = _cast_variants(lines, cast)
+    specs: list[dict] = []
+    for li, ln in enumerate(lines):
+        sp = ln.get("speaker") or ""
+        prof = {**(cast.get(sp) or {}), **{k: v for k, v in ln.items() if v is not None and k not in ("text", "pause")}}
+        for si, seg in enumerate(voicecast.expand(ln["text"], bool(expressive or prof.get("expressive")), langvoice.split_sentences)):
+            spec = dict(prof)
+            spec.update(text=seg["text"], lang=prof.get("lang") or lang, variant=variants.get(sp, 0), speaker=sp or None, line=li)
+            if seg["emotion"]:
+                spec["emotion"] = seg["emotion"]
+            if seg["intensity"] is not None:
+                spec["intensity"] = seg["intensity"]
+            spec["pause_after"] = seg["pause"]
+            spec["line_pause"] = ln.get("pause")
+            specs.append(spec)
+    if not specs:
+        raise HTTPException(status_code=400, detail="no speakable text in any line")
+
+    tmp = Path(tempfile.mkdtemp(prefix="ytforge-voice-"))
+    warnings: list[str] = []
+    try:
+        sem = asyncio.Semaphore(_PARALLEL)
+        results = await asyncio.gather(*(_render_segment(edge_tts, sp, tmp, f"s{i:04d}", sem, warnings) for i, sp in enumerate(specs)),
+                                       return_exceptions=True)
+        for r in results:
+            if isinstance(r, BaseException):
+                raise r
+        order: list[Path] = []
+        timeline: list[dict] = []
+        clock = 0.0
+        gaps: dict[int, Path] = {}
+        for i, (sp, res) in enumerate(zip(specs, results)):
+            if not res:
+                continue
+            dur = await asyncio.to_thread(_duration_seconds, res["path"])
+            order.append(res["path"])
+            nxt = next((s for s, r2 in zip(specs[i + 1:], results[i + 1:]) if r2), None)
+            if nxt is None:
+                pause = 0.0
+            elif sp.get("pause_after") is not None:
+                pause = float(sp["pause_after"])
+            elif nxt["line"] != sp["line"]:
+                pause = float(sp["line_pause"]) if sp.get("line_pause") is not None else gap
+            else:
+                pause = 0.12
+            timeline.append({"line": sp["line"], "speaker": sp["speaker"], "text": sp["text"], "start": round(clock, 3),
+                             "end": round(clock + dur, 3), "emotion": res["emotion"], "intensity": sp.get("intensity"),
+                             "gender": res["gender"], "age": res["age"], "voice": res["chunks"][0]["voice"] if res["chunks"] else None,
+                             "prosody": res["prosody"]})
+            clock += dur
+            if pause > 0.01:
+                ms = int(round(min(pause, 6.0) * 1000))
+                if ms not in gaps:
+                    gaps[ms] = tmp / f"gap{ms}.mp3"
+                    await asyncio.to_thread(_silence, gaps[ms], ms / 1000.0)
+                order.append(gaps[ms])
+                clock += ms / 1000.0
+        if not order:
+            raise HTTPException(status_code=400, detail="no speakable text in any line")
+        mw = await asyncio.to_thread(merge_mp3, order, target)
+        if mw:
+            warnings.append(mw)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    total = await asyncio.to_thread(_duration_seconds, target)
+    out = {"audio": str(target), "duration": total, "lines": timeline, "warnings": warnings, "stub": False,
+           "segments": [c for t in timeline for c in ([{"lang": None, "voice": t["voice"], "chars": len(t["text"])}])]}
+    if music:
+        out.update(await _make_music(music, timeline, total, target, " ".join(t["text"] for t in timeline)))
+    if not out["warnings"]:
+        out.pop("warnings")
+    return out
+
+
+async def _make_music(spec, timeline: list[dict], total: float, voice_path: Path, hint: str) -> dict:
+    opts: dict = {}
+    if isinstance(spec, str) and spec.lower() not in ("auto", "true", "1"):
+        opts = {"mood": spec}
+    elif isinstance(spec, dict):
+        opts = dict(spec)
+    mood = opts.get("mood")
+    if opts.get("sections"):
+        plan = [{"mood": s.get("mood"), "seconds": s.get("seconds")} for s in opts["sections"]]
+    elif mood and str(mood).lower() != "auto":
+        plan = [{"mood": mood, "seconds": total + 3.0}]
+    else:
+        plan = _music_plan(timeline, total, hint, None)
+    music_path = voice_path.with_name(voice_path.stem + ".music.mp3")
+    mix_path = voice_path.with_name(voice_path.stem + ".mix.mp3")
+    try:
+        info = await asyncio.to_thread(musicgen.generate, music_path, sections=plan, seed=int(opts.get("seed") or 0))
+        await asyncio.to_thread(musicgen.mix_under_voice, str(voice_path), str(music_path), str(mix_path),
+                                float(opts.get("volume") or 0.16), opts.get("duck") is not False)
+    except Exception as e:  # music is a bonus: the voice file is already complete
+        return {"musicError": f"background music failed: {str(e)[:200]}"}
+    return {"music": {"audio": str(music_path), "mood": info["mood"], "sections": info["sections"], "bpm": info["bpm"]}, "mix": str(mix_path)}
+
+
+async def _cached_or_build(key_obj, req_out: str | None, build):
+    import json
+    key = hashlib.sha1(json.dumps(key_obj, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+    target = Path(req_out) if req_out else _out_dir() / f"x{key}.mp3"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = _locks.get(str(target)) or _locks.setdefault(str(target), asyncio.Lock())
+    async with lock:
+        sidecar = target.with_suffix(".json")
+        if not req_out and await asyncio.to_thread(_valid_audio, target) and sidecar.exists():
+            try:
+                body = json.loads(sidecar.read_text(encoding="utf-8"))
+                if Path(body.get("audio", "")).exists():
+                    body["cached"] = True
+                    return body
+            except (OSError, ValueError):
+                pass
+        body = await build(target)
+        body["cached"] = False
+        if not req_out:
+            try:
+                sidecar.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+        return body
+
+
+async def _synth_expressive(req: TTSReq, text: str) -> dict:
+    line = {"text": text, "emotion": req.emotion, "intensity": req.intensity, "gender": req.gender, "age": req.age,
+            "voice": req.voice, "lang": req.lang, "rate": req.rate, "pitch": req.pitch, "volume": req.volume, "semitones": req.semitones}
+    key = {"line": line, "expressive": bool(req.expressive), "music": req.music}
+
+    async def build(target: Path) -> dict:
+        body = await _dialogue([line], lang=req.lang, expressive=bool(req.expressive), gap=0.3, cast={}, target=target, music=req.music)
+        body["prosody"] = body["lines"][0]["prosody"] if body["lines"] else {}
+        return body
+    return await _cached_or_build(key, req.out, build)
+
+
+@app.post("/dialogue")
+async def dialogue(req: DialogueReq) -> dict:
+    lines = [ln.model_dump() if hasattr(ln, "model_dump") else ln.dict() for ln in req.lines]
+    lines = [ln for ln in lines if (ln.get("text") or "").strip()]
+    if not lines:
+        raise HTTPException(status_code=400, detail="lines is required")
+    if len(lines) > 400:
+        raise HTTPException(status_code=413, detail="at most 400 lines per request")
+    key = {"lines": lines, "cast": req.cast or {}, "lang": req.lang, "expressive": bool(req.expressive), "gap": req.gap, "music": req.music}
+
+    async def build(target: Path) -> dict:
+        return await _dialogue(lines, lang=req.lang, expressive=bool(req.expressive), gap=float(0.3 if req.gap is None else req.gap),
+                               cast=req.cast or {}, target=target, music=req.music)
+    return await _cached_or_build(key, req.out, build)
+
+
+@app.post("/music")
+async def music(req: MusicReq) -> dict:
+    seconds = float(req.seconds or 30)
+    if not req.sections and not (3 <= seconds <= 600):
+        raise HTTPException(status_code=422, detail="seconds must be between 3 and 600")
+    if req.sections:
+        if len(req.sections) > 40:
+            raise HTTPException(status_code=422, detail="at most 40 sections")
+        planned = 0.0
+        for sec in req.sections:
+            try:
+                planned += max(3.0, min(300.0, float(sec.get("seconds") or 10)))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="each section needs numeric seconds")
+        if planned > 600:
+            raise HTTPException(status_code=422, detail="sections must add up to at most 600 seconds")
+    key = {"mood": req.mood, "text": req.text, "seconds": seconds, "sections": req.sections, "seed": req.seed, "bpm": req.bpm, "cf": req.crossfade}
+
+    async def build(target: Path) -> dict:
+        try:
+            return await asyncio.to_thread(musicgen.generate, target, mood=req.mood, seconds=seconds, seed=int(req.seed or 0), bpm=req.bpm,
+                                           sections=req.sections, text=req.text, crossfade=float(2.0 if req.crossfade is None else req.crossfade))
+        except RuntimeError as e:
+            raise HTTPException(status_code=503, detail=str(e))
+    return await _cached_or_build(key, req.out, build)

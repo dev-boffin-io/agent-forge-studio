@@ -383,3 +383,54 @@ test('autoforge-editor: words-mode caption overlays keep the caption animation a
   assert.deepEqual(text.map((c) => c.effects.color), ['#ffe500', '#00ff88']);
   assert.ok(text.every((c) => c.effects.bg === ''));
 });
+
+test('autoforge: with no music files the TTS worker composes music that fits the script', async () => {
+  const dir = tmpDir();
+  let renderArgs = null;
+  let musicArgs = null;
+  let ttsArgs = null;
+  const { deps } = baseDeps(dir, {
+    findStockFootage: async () => ({
+      stub: false, provider: 'pexels', count: 1,
+      shots: [{ file: 'autoforge/x/footage/clip-01.mp4', start: 0, end: 5, stub: false }],
+    }),
+    generateThumbnail: async ({ outPath }) => ({ thumbnail: outPath, format: 'png', stub: false }),
+  });
+  const origExecute = deps.executeTool;
+  deps.executeTool = async (name, argsRaw, ctx) => {
+    if (name === 'tts_synth') { ttsArgs = JSON.parse(argsRaw); return { content: JSON.stringify({ audio: 'autoforge/x/voice.mp3', duration: 12, stub: false }) }; }
+    if (name === 'music_generate') { musicArgs = JSON.parse(argsRaw); return { content: JSON.stringify({ audio: 'autoforge/x/music.mp3', mood: 'mysterious', duration: 15 }) }; }
+    if (name === 'render_video') { renderArgs = JSON.parse(argsRaw); return { content: JSON.stringify({ video: 'autoforge/x/video.mp4', duration: 12, stub: false }) }; }
+    return origExecute(name, argsRaw, ctx);
+  };
+  const { events, emit } = collect();
+  const cfg = { model: 'm', voiceGender: 'female', voiceAge: 'elder', voiceExpressive: true };
+  const res = await runAutoForge({ idea: 'the hidden treasure mystery', cfg, emit, onQuestion: async () => UPLOAD_YES, deps });
+  assert.equal(res.ok, true);
+  assert.ok(musicArgs, 'music_generate was called');
+  assert.equal(musicArgs.seconds, 15);                       // voice length + a short tail
+  assert.match(musicArgs.text, /hidden treasure/);
+  assert.ok(renderArgs && /music\.mp3$/.test(renderArgs.music), `render got the generated track: ${renderArgs && renderArgs.music}`);
+  assert.ok(renderArgs.musicVolume > 0 && renderArgs.duckMusic === true);
+  assert.deepEqual([ttsArgs.gender, ttsArgs.age, ttsArgs.expressive], ['female', 'elder', true]);
+});
+
+test('autoforge: music.generate=false never calls the music generator', async () => {
+  const dir = tmpDir();
+  let called = false;
+  const { deps } = baseDeps(dir, {
+    findStockFootage: async () => ({ stub: false, provider: 'pexels', count: 1, shots: [{ file: 'autoforge/x/footage/clip-01.mp4', start: 0, end: 5, stub: false }] }),
+    generateThumbnail: async ({ outPath }) => ({ thumbnail: outPath, format: 'png', stub: false }),
+  });
+  const origExecute = deps.executeTool;
+  deps.executeTool = async (name, argsRaw, ctx) => {
+    if (name === 'music_generate') called = true;
+    if (name === 'tts_synth') return { content: JSON.stringify({ audio: 'autoforge/x/voice.mp3', duration: 12, stub: false }) };
+    if (name === 'render_video') return { content: JSON.stringify({ video: 'autoforge/x/video.mp4', duration: 12, stub: false }) };
+    return origExecute(name, argsRaw, ctx);
+  };
+  const { emit } = collect();
+  const res = await runAutoForge({ idea: 'x', cfg: { model: 'm', music: { generate: false } }, emit, onQuestion: async () => UPLOAD_YES, deps });
+  assert.equal(res.ok, true);
+  assert.equal(called, false);
+});
