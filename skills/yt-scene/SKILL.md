@@ -18,6 +18,19 @@ Any scene that needs a picture: a person, a place, a map, an object, a mood. Nev
 8. Add all text (Bengali or any language) on top with `layer_render`, never inside the scene.
 9. Use the mp4s as the scene clips in `render_video`.
 
+## Any person, any object, any camera
+- **Any object**: use `objects` with your own SVG markup (`svg` = inner markup, origin at its base-centre, drawn upward,
+  100-400 px tall). Draw the real thing the script mentions (car, cat, robot, phone, tree) instead of falling back to a chest.
+  Animate with `track` (x, y, scale, rotate, opacity) or `float`, `sway`, `spin`.
+- **Any person**: give each character `age` (child|adult|elder), `build`, `height`, `skin`, `hair`, `hairStyle`, `shirt`, `pants`
+  and `accessories` (glasses, beard, mustache, beanie, tophat, crown, turban, topi, headscarf, scarf; colour with `accessoryColor`).
+- **Camera**: `camera.track` = many keyframes `{t, zoom, x, y, rotate}`; `camera.follow` = `{id, zoom, offsetY, lag}` keeps a
+  character/object in frame; `camera.handheld` 0-1 adds a gentle shake. The view never leaves the picture.
+- **Focus / depth of field**: give things a `depth` (0 far .. 1 near) and set `focus: {on: "<id>", blur: 10}`; for a rack focus use
+  `focus: {track: [{t: 0, depth: 0.1}, {t: 3, depth: 0.9}]}`. Needs cairosvg; costs ~4x render time, so use it on hero shots.
+- **Sharpness**: default is 1920 wide, `detail: "high"` (1.5x supersampling, CRF 16). Use `detail: "ultra"` for the final cut,
+  `detail: "standard"` for drafts.
+
 ## Check
 After rendering, look at `warnings`. If it says no full SVG renderer is installed, tell the user to run
 `pip install cairosvg` for the graphics worker; do not continue with flat output.

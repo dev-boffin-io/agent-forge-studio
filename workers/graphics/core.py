@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import quoteattr, escape
 
-from PIL import Image, ImageColor, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 SVG_NS = "http://www.w3.org/2000/svg"
 RASTER_FORMATS = {"png": "PNG", "jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP", "gif": "GIF"}
@@ -591,6 +591,67 @@ def _frame_count(req: dict) -> int:
     return n
 
 
+# detail -> (supersample factor, x264 crf, default sharpen amount)
+QUALITY = {"standard": (1.0, 20, 0.0), "high": (1.5, 16, 0.25), "ultra": (2.0, 14, 0.3)}
+
+
+def _premul(im: Image.Image) -> Image.Image:
+    r, g, b, a = im.convert("RGBA").split()
+    return Image.merge("RGBA", [ImageChops.multiply(c, a) for c in (r, g, b)] + [a])
+
+
+def _mirror_pad(im: Image.Image, p: int) -> Image.Image:
+    w, h = im.size
+    p = max(1, min(p, w - 1, h - 1))
+    row = Image.new("RGBA", (w + 2 * p, h))
+    row.paste(im, (p, 0))
+    row.paste(im.crop((0, 0, p, h)).transpose(Image.FLIP_LEFT_RIGHT), (0, 0))
+    row.paste(im.crop((w - p, 0, w, h)).transpose(Image.FLIP_LEFT_RIGHT), (w + p, 0))
+    out = Image.new("RGBA", (w + 2 * p, h + 2 * p))
+    out.paste(row, (0, p))
+    out.paste(row.crop((0, 0, w + 2 * p, p)).transpose(Image.FLIP_TOP_BOTTOM), (0, 0))
+    out.paste(row.crop((0, h - p, w + 2 * p, h)).transpose(Image.FLIP_TOP_BOTTOM), (0, h + p))
+    return out
+
+
+def _blur_premul(im: Image.Image, sigma: float) -> Image.Image:
+    p = int(sigma * 3) + 2
+    big = _mirror_pad(im, p).filter(ImageFilter.GaussianBlur(sigma))
+    p = max(1, min(p, im.size[0] - 1, im.size[1] - 1))
+    return big.crop((p, p, p + im.size[0], p + im.size[1]))
+
+
+def _over(dst: Image.Image, src: Image.Image) -> Image.Image:
+    """premultiplied RGBA: out = src + dst * (1 - src.alpha)"""
+    inv = ImageChops.invert(src.split()[3])
+    return Image.merge("RGBA", [ImageChops.add(s_, ImageChops.multiply(d_, inv)) for s_, d_ in zip(src.split(), dst.split())])
+
+
+def _scene_frame(scene: dict, at: float, tw: int, th: int, ss: float, tmp: Path, cancel, warnings: list, layered: bool):
+    """One scene frame at tw x th. Supersampled by `ss` then Lanczos-reduced; depth-of-field when `layered`."""
+    import scene_kit
+
+    rw, rh = max(16, round(tw * ss)), max(16, round(th * ss))
+    sc = dict(scene, width=rw, height=rh)
+    if layered:
+        sig = scene_kit.focus_blur(scene, at) or {}
+        acc = None
+        used = ""
+        for name in ("back", "mid", "front", "overlay"):
+            im, used = rasterize(sanitize_svg(scene_kit.build_scene_svg(sc, at, layer=name)), rw, rh, tmp, cancel, warnings)
+            pm = _premul(im)
+            sg = sig.get(name, 0.0) * rw / scene_kit.W
+            if sg >= 0.35:
+                pm = _blur_premul(pm, sg)
+            acc = pm if acc is None else _over(acc, pm)
+        im = Image.merge("RGB", acc.split()[:3]).convert("RGBA")
+    else:
+        im, used = rasterize(sanitize_svg(scene_kit.build_scene_svg(sc, at)), rw, rh, tmp, cancel, warnings)
+    if (rw, rh) != (tw, th):
+        im = im.resize((tw, th), Image.LANCZOS)
+    return im, used
+
+
 def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnings: list) -> dict:
     """Render a scene_kit scene: still frame (png/jpg/webp/svg at `at` seconds) or animation (gif/webp/mp4/webm)."""
     import scene_kit
@@ -600,12 +661,22 @@ def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnin
         raise GraphicsError("scene must be an object", 422)
     dur = max(0.5, min(60.0, float(scene.get("duration") or req.get("duration") or 5)))
     scene = dict(scene, duration=dur)
-    fps = max(1.0, min(30.0, float(scene.get("fps") or req.get("fps") or 24)))
-    tw = int(req.get("width") or scene.get("width") or 1280)
+    fps = max(1.0, min(60.0 if fmt in VIDEO_FORMATS else 30.0, float(scene.get("fps") or req.get("fps") or 24)))
+    tw = int(req.get("width") or scene.get("width") or (1920 if fmt in VIDEO_FORMATS or fmt in ("svg", "png", "jpg", "jpeg") else 1280))
     th = int(req.get("height") or round(tw * 9 / 16))
     if tw > MAX_PX or th > MAX_PX or tw < 16 or th < 16:
         raise GraphicsError(f"scene size {tw}x{th} is outside 16..{MAX_PX}", 422)
     scene["width"], scene["height"] = tw, th
+    qname = str(req.get("detail") or scene.get("detail") or "high").lower()
+    if qname not in QUALITY:
+        raise GraphicsError(f"detail must be one of {', '.join(QUALITY)}", 422)
+    ss, crf, sharp_default = QUALITY[qname]
+    ss = max(1.0, min(ss, MAX_PX / max(tw, th)))
+    sharpen = max(0.0, min(1.5, float(req.get("sharpen") if req.get("sharpen") is not None else sharp_default)))
+    layered = bool(scene.get("focus"))
+    if layered and available_renderers() == ["pillow-basic"]:
+        warnings.append("focus (depth of field) needs cairosvg or rsvg-convert; rendering without blur")
+        layered = False
     if fmt in ("svg", "png", "jpg", "jpeg") or (fmt == "webp" and not req.get("animate")):
         at = float(req.get("at") if req.get("at") is not None else min(dur * 0.45, dur))
         svg = sanitize_svg(scene_kit.build_scene_svg(scene, at))
@@ -613,7 +684,7 @@ def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnin
             _atomic_write(dst, lambda t: t.write_text(svg, encoding="utf-8"))
             return {"out": str(dst), "svg": str(dst), "format": "svg", "width": tw, "height": th, "bytes": dst.stat().st_size,
                     "frames": 1, "renderer": None, "warnings": warnings}
-        im, used = rasterize(svg, tw, th, tmp, cancel, warnings)
+        im, used = _scene_frame(scene, at, tw, th, ss, tmp, cancel, warnings, layered)
         _save_still(im, fmt, dst, req)
         return {"out": str(dst), "svg": None, "format": fmt, "width": tw, "height": th, "bytes": dst.stat().st_size,
                 "frames": 1, "renderer": used, "warnings": warnings}
@@ -630,8 +701,7 @@ def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnin
     pil_frames: list[Image.Image] = []
     for i in range(n):
         _check(cancel)
-        svg = sanitize_svg(scene_kit.build_scene_svg(scene, i / fps))
-        im, used = rasterize(svg, tw, th, tmp, cancel, warnings)
+        im, used = _scene_frame(scene, i / fps, tw, th, ss, tmp, cancel, warnings, layered)
         if fmt in VIDEO_FORMATS:
             im.convert("RGB").save(frames_dir / f"f{i:05d}.png")
         else:
@@ -642,12 +712,12 @@ def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnin
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             raise GraphicsError("ffmpeg is required for mp4/webm scene output", 503)
-        codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"] if fmt == "mp4" \
+        codec = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", "medium", "-tune", "animation", "-profile:v", "high", "-movflags", "+faststart"] if fmt == "mp4" \
             else ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0"]
         tmp_out = dst.with_name(dst.stem + ".part" + dst.suffix)
         dst.parent.mkdir(parents=True, exist_ok=True)
         code, _, err = _run_cmd([ffmpeg, "-y", "-v", "error", "-framerate", str(fps), "-i", str(frames_dir / "f%05d.png"),
-                                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *codec, str(tmp_out)], cancel)
+                                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2" + (f",unsharp=5:5:{sharpen}:5:5:0.0" if sharpen > 0 else ""), *codec, str(tmp_out)], cancel)
         if code != 0:
             raise GraphicsError(f"ffmpeg failed: {_tail(err)}", 500)
         os.replace(tmp_out, dst)

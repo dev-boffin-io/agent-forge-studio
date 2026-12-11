@@ -14,12 +14,17 @@ The model no longer hand-writes SVG rectangles. It describes a scene:
     "effects": ["dust", "vignette"]
   }
 
+Extras: "objects" (any thing, drawn from your own SVG markup), character "age" / "build" / "height" / "accessories",
+a real camera ("camera.track" keyframes with zoom/x/y/rotate, "camera.follow", "camera.handheld") and depth of field
+("focus": a depth 0..1, an object id, or a rack-focus track; items have "depth" 0 far .. 1 near).
+
 build_scene_svg(scene, t) returns one SVG frame (1920x1080 viewBox). Only gradients, transforms, opacity,
 paths and basic shapes are used so cairosvg / rsvg render it faithfully (no filters, no blur).
 """
 from __future__ import annotations
 
 import math
+import re
 
 W, H = 1920, 1080
 
@@ -521,6 +526,14 @@ def draw_character(c: dict, t: float, dur: float) -> str:
     pants = c.get("pants", "#2e4a7d")
     shoe = c.get("shoes", "#2a2a2a")
     style = c.get("hairStyle", "short")
+    age = str(c.get("age", "adult")).lower()
+    if age == "elder" and "hair" not in c:
+        hair = "#d9d9d9"
+    h_k = float(c.get("height", 0.68 if age == "child" else 1.0))
+    b_k = float(c.get("build", 1.0)) * (0.85 if age == "child" else 1.0)
+    head_k = 1.22 if age == "child" else 1.0
+    acc = [str(a).lower() for a in (c.get("accessories") or [])]
+    acol = c.get("accessoryColor", "#7a3e9d")
     dx = track_value(tr, "x", t + 0.12, x) - track_value(tr, "x", t - 0.12, x)
     walking = pose == "walk" or (abs(dx) > 1.5 and pose in ("idle", "walk"))
     if abs(dx) > 1.5:
@@ -548,7 +561,7 @@ def draw_character(c: dict, t: float, dur: float) -> str:
         brow_l, brow_r = 6, -6
     sk2 = shade(skin, -0.12)
 
-    o = [f'<g transform="translate({f(x)},{f(y)}) scale({f(sc * flip)},{f(sc)})">']  # feet at origin
+    o = [f'<g transform="translate({f(x)},{f(y)}) scale({f(sc * flip * b_k)},{f(sc * h_k)})">']  # feet at origin
     o.append('<ellipse cx="0" cy="4" rx="92" ry="16" fill="#000" opacity="0.28"/>')
 
     def leg(sx, ang):
@@ -568,10 +581,11 @@ def draw_character(c: dict, t: float, dur: float) -> str:
              f'<path d="M-62 -112 Q0 -96 62 -112 L60 -128 Q0 -112 -60 -128Z" fill="{shade(shirt, -0.2)}"/>'
              f'<path d="M-20 -262 Q0 -236 20 -262Z" fill="{shade(shirt, -0.3)}"/></g>')
     o.append(f'<rect x="-14" y="-282" width="28" height="30" fill="{sk2}"/>')
+    o.append(_acc_body(acc, acol))
     # head
     hp = f'translate(0,{f(-338 + (math.sin(t * 2.2 + 1) * 2 if not walking else 0))})'
     tilt = 8 * math.sin(t * 1.3) if expr == "think" else 0
-    o.append(f'<g transform="{hp} rotate({f(tilt)})">')
+    o.append(f'<g transform="{hp} rotate({f(tilt)}) scale({f(head_k)})">')
     o.append(_hair_back(style, hair))
     o.append(f'<circle cx="-62" cy="6" r="14" fill="{sk2}"/><circle cx="62" cy="6" r="14" fill="{sk2}"/>')
     o.append(f'<ellipse cx="0" cy="0" rx="66" ry="70" fill="{skin}"/>')
@@ -584,7 +598,9 @@ def draw_character(c: dict, t: float, dur: float) -> str:
              f'<line x1="14" y1="{-26 + brow_r * 0.6}" x2="40" y2="{-22 + brow_r}" stroke="{shade(hair, -0.2)}" stroke-width="6" stroke-linecap="round"/>')
     o.append(f'<ellipse cx="0" cy="16" rx="6" ry="4" fill="{sk2}"/>')
     o.append('<circle cx="-42" cy="22" r="10" fill="#ff8a8a" opacity="0.32"/><circle cx="42" cy="22" r="10" fill="#ff8a8a" opacity="0.32"/>')
+    o.append(_acc_beard(acc, hair))
     o.append(_mouth(expr, t))
+    o.append(_acc_face(acc, hair, acol))
     o.append("</g></g></g>")
     if c.get("label"):
         o.append("")  # labels are drawn by layer_render (Bengali fonts); intentionally none here
@@ -647,61 +663,206 @@ def fx_vignette():
 
 
 # ------------------------------------------------------------------ scene
-def build_scene_svg(scene: dict, t: float) -> str:
+# ------------------------------------------------------------------ accessories (people)
+def _acc_beard(acc, hair):
+    if "beard" not in acc:
+        return ""
+    return f'<path d="M-62 8 Q-64 80 0 90 Q64 80 62 8 Q42 46 0 48 Q-42 46 -62 8Z" fill="{shade(hair, -0.1)}"/>'
+
+
+def _acc_body(acc, col):
+    if "scarf" not in acc:
+        return ""
+    return (f'<path d="M-44 -286 Q0 -250 44 -286 L50 -262 Q0 -228 -50 -262Z" fill="{col}"/>'
+            f'<rect x="14" y="-262" width="22" height="58" rx="8" fill="{shade(col, -0.2)}"/>')
+
+
+def _acc_face(acc, hair, col):
+    o = []
+    if "mustache" in acc:
+        o.append(f'<path d="M-30 30 Q-14 18 0 28 Q14 18 30 30 Q14 38 0 34 Q-14 38 -30 30Z" fill="{shade(hair, -0.1)}"/>')
+    if "glasses" in acc:
+        o.append('<g fill="#ffffff" fill-opacity="0.18" stroke="#2a2a2a" stroke-width="5">'
+                 '<circle cx="-26" cy="2" r="22"/><circle cx="26" cy="2" r="22"/></g>'
+                 '<line x1="-4" y1="0" x2="4" y2="0" stroke="#2a2a2a" stroke-width="5"/>')
+    if "beanie" in acc:
+        o.append(f'<path d="M-68 -26 Q-70 -104 0 -108 Q70 -104 68 -26 Q0 -44 -68 -26Z" fill="{col}"/>'
+                 f'<rect x="-70" y="-40" width="140" height="18" rx="8" fill="{shade(col, -0.25)}"/><circle cx="0" cy="-112" r="12" fill="{shade(col, 0.3)}"/>')
+    if "tophat" in acc:
+        o.append(f'<ellipse cx="0" cy="-62" rx="90" ry="12" fill="#1c1c1c"/><rect x="-52" y="-150" width="104" height="90" rx="6" fill="#262626"/>'
+                 f'<rect x="-52" y="-84" width="104" height="16" fill="{col}"/>')
+    if "crown" in acc:
+        o.append('<path d="M-52 -64 L-52 -112 L-26 -88 L0 -122 L26 -88 L52 -112 L52 -64Z" fill="#f2c230" stroke="#b8891a" stroke-width="4"/>'
+                 '<circle cx="0" cy="-100" r="6" fill="#d33"/>')
+    if "turban" in acc:
+        o.append(f'<path d="M-74 -18 Q-84 -124 0 -122 Q84 -124 74 -18 Q0 -54 -74 -18Z" fill="{col}"/>'
+                 f'<path d="M-66 -44 Q0 -86 66 -44 M-60 -66 Q0 -104 60 -66" fill="none" stroke="{shade(col, -0.25)}" stroke-width="6"/>')
+    if "topi" in acc:
+        o.append(f'<path d="M-58 -34 Q-56 -92 0 -94 Q56 -92 58 -34 Q0 -50 -58 -34Z" fill="{col}"/>'
+                 '<path d="M-44 -48 L-30 -62 L-16 -48 L-2 -62 L12 -48 L26 -62 L40 -48" fill="none" stroke="#fff" stroke-width="3" opacity="0.7"/>')
+    if "headscarf" in acc:
+        o.append(f'<path fill-rule="evenodd" d="M-86 24 Q-96 -114 0 -116 Q96 -114 86 24 Q82 96 40 118 L-40 118 Q-82 96 -86 24Z '
+                 f'M-54 12 Q-56 -62 0 -64 Q56 -62 54 12 Q48 60 0 64 Q-48 60 -54 12Z" fill="{col}"/>')
+    return "".join(o)
+
+
+# ------------------------------------------------------------------ generic objects (anything: your own SVG)
+def draw_object(o: dict, t: float) -> str:
+    """`svg` is inner markup (no outer <svg>), drawn with its origin at the object's base-centre and extending upward
+    (negative y), about 100..400 px tall at scale 1."""
+    tr = o.get("track")
+    x = track_value(tr, "x", t, o.get("x", 960))
+    y = track_value(tr, "y", t, o.get("y", 900))
+    sc = track_value(tr, "scale", t, o.get("scale", 1.0))
+    rot = track_value(tr, "rotate", t, o.get("rotate", 0.0)) + float(o.get("spin", 0)) * t + float(o.get("sway", 0)) * math.sin(t * 2.0)
+    op = clamp(track_value(tr, "opacity", t, o.get("opacity", 1.0)))
+    y -= float(o.get("float", 0)) * math.sin(t * 2.4)
+    flip = -1 if o.get("flip") else 1
+    inner = re.sub(r"^\s*<svg\b[^>]*>|</svg>\s*$", "", str(o.get("svg") or ""), flags=re.I)
+    shadow = '<ellipse cx="0" cy="4" rx="60" ry="10" fill="#000" opacity="0.22"/>' if o.get("shadow", True) else ""
+    return (f'<g transform="translate({f(x)},{f(y)}) rotate({f(rot)}) scale({f(sc * flip)},{f(sc)})" opacity="{f(op)}">'
+            f'{shadow}{inner}</g>')
+
+
+# ------------------------------------------------------------------ camera + focus
+def _find_pos(scene: dict, ident, t: float):
+    """World position (centre of the thing) of the character / object / prop whose id matches."""
+    if ident is None:
+        return None
+    for key, drop in (("characters", 170), ("objects", 110), ("props", 90)):
+        for c in scene.get(key) or []:
+            if c.get("id") == ident:
+                tr = c.get("track")
+                sc = track_value(tr, "scale", t, c.get("scale", 1.0))
+                return track_value(tr, "x", t, c.get("x", 960)), track_value(tr, "y", t, c.get("y", 900)) - drop * sc
+    return None
+
+
+def _depth_of(scene: dict, ident):
+    for key in ("characters", "objects", "props"):
+        for c in scene.get(key) or []:
+            if c.get("id") == ident:
+                return float(c.get("depth", 0.5))
+    return None
+
+
+def camera_state(scene: dict, t: float):
+    """-> (cx, cy, zoom, rotate_deg). cx/cy are the world offset of the view centre; the view never leaves the frame."""
+    dur = float(scene.get("duration") or 5)
+    cam = scene.get("camera") or {}
+    if cam.get("track"):
+        tr = cam["track"]
+        zoom, cx, cy = track_value(tr, "zoom", t, 1.0), track_value(tr, "x", t, 0.0), track_value(tr, "y", t, 0.0)
+        rot = track_value(tr, "rotate", t, 0.0)
+    else:
+        a, b = cam.get("from") or {}, cam.get("to") or cam.get("from") or {}
+        k = smooth(t / max(0.1, dur))
+        zoom, cx, cy = (lerp(a.get(n, d), b.get(n, d), k) for n, d in (("zoom", 1.0), ("x", 0), ("y", 0)))
+        rot = lerp(a.get("rotate", 0), b.get("rotate", 0), k)
+    fol = cam.get("follow")
+    if isinstance(fol, dict):
+        pos = _find_pos(scene, fol.get("id"), max(0.0, t - float(fol.get("lag", 0.0))))
+        if pos:
+            cx = pos[0] + float(fol.get("offsetX", 0)) - W / 2
+            cy = pos[1] + float(fol.get("offsetY", 0)) - H / 2
+            if fol.get("zoom"):
+                zoom = float(fol["zoom"])
+    hh = float(cam.get("handheld", 0) or 0)
+    if hh:
+        cx += hh * 6 * (math.sin(t * 6.3) + 0.6 * math.sin(t * 11.1 + 1))
+        cy += hh * 4 * (math.sin(t * 5.1 + 2) + 0.5 * math.sin(t * 9.7))
+        rot += hh * 0.35 * math.sin(t * 3.7)
+    zoom = max(1.0, zoom)
+    r = math.radians(min(abs(rot), 45))
+    need = math.cos(r) + math.sin(r) * (W / H)  # zoom that keeps a rotated view inside the frame
+    zoom = max(zoom, need)
+    extra = zoom / need
+    mx, my = W / 2 * (1 - 1 / extra), H / 2 * (1 - 1 / extra)
+    return clamp(cx, -mx, mx), clamp(cy, -my, my), zoom, rot
+
+
+LAYER_CENTRE = {"back": 0.17, "mid": 0.5, "front": 0.83}
+
+
+def focus_blur(scene: dict, t: float):
+    """Blur sigma (in 1920-wide units) per depth layer, or None when the scene has no `focus`."""
+    fc = scene.get("focus")
+    if not fc:
+        return None
+    if not isinstance(fc, dict):
+        fc = {"depth": float(fc)}
+    d = fc.get("depth", 0.5)
+    if fc.get("on") is not None and _depth_of(scene, fc["on"]) is not None:
+        d = _depth_of(scene, fc["on"])
+    if fc.get("track"):
+        d = track_value(fc["track"], "depth", t, d)
+    mb = float(fc.get("blur", 10))
+    return {n: mb * clamp(abs(c - float(d)) / 0.66) for n, c in LAYER_CENTRE.items()}
+
+
+def _bin(d) -> str:
+    d = float(d)
+    return "back" if d < 0.34 else ("mid" if d < 0.67 else "front")
+
+
+def build_scene_svg(scene: dict, t: float, layer: str | None = None) -> str:
+    """One SVG frame. layer=None draws everything; "back" / "mid" / "front" / "overlay" draw one depth layer on a
+    transparent background (the worker blurs them separately for depth of field and composites them)."""
     dur = float(scene.get("duration") or 5)
     w, h = int(scene.get("width") or W), int(scene.get("height") or H)
-    cam = scene.get("camera") or {}
-    a, b = cam.get("from") or {}, cam.get("to") or cam.get("from") or {}
-    k = smooth(t / max(0.1, dur))
-    zoom = lerp(a.get("zoom", 1.0), b.get("zoom", 1.0), k)
-    cx = lerp(a.get("x", 0), b.get("x", 0), k)
-    cy = lerp(a.get("y", 0), b.get("y", 0), k)
-    if zoom < 1.0:
-        zoom = 1.0
-    # one global defs block
+    cx, cy, zoom, rot = camera_state(scene, t)
     defs = (grad_rad("chestG", "#ffe27a", 0.95, 0.0) + grad_lin("chestRay", [(0, "#fff3b0", 0.9), (1, "#fff3b0", 0.0)], 0, 1, 0, 0)
             + grad_rad("lampG", "#ffcf70", 0.65, 0.0) + grad_rad("ffG", "#e6ff8a", 0.9, 0.0)
             + grad_rad("vigG", "#000000", 0.0, 0.62, mid=(0.62, 0.0))
             + '<radialGradient id="paperG" cx="0.5" cy="0.45" r="0.75"><stop offset="0" stop-color="#f6e7bd"/><stop offset="1" stop-color="#d9b97a"/></radialGradient>')
     bdefs, bbody = draw_background(scene.get("background") or {}, t, dur, cx)
-    layers = [bbody]
-    props = list(scene.get("props") or [])
-    chars = list(scene.get("characters") or [])
-    items = []  # painter's order by y (base line), so nearer things overlap farther ones
-    for p in props:
+    buckets = {"back": [], "mid": [], "front": []}
+    for p in scene.get("props") or []:
         tr = p.get("track")
         q = dict(p, x=track_value(tr, "x", t, p.get("x", 960)), y=track_value(tr, "y", t, p.get("y", 900)))
         if p.get("type") == "map":
-            items.append((p.get("z", 0), lambda q=q: draw_map(q, t, dur)))
+            buckets[_bin(p.get("depth", 0.5))].append((p.get("z", 0), lambda q=q: draw_map(q, t, dur)))
         elif p.get("type") in PROPS:
-            items.append((q["y"], lambda q=q: PROPS[q["type"]](q, t)))
-    for c in chars:
+            buckets[_bin(p.get("depth", 0.5))].append((q["y"], lambda q=q: PROPS[q["type"]](q, t)))
+    for c in scene.get("characters") or []:
         yy = track_value(c.get("track"), "y", t, c.get("y", 900))
-        items.append((yy, lambda c=c: draw_character(c, t, dur)))
-    items.sort(key=lambda it: it[0])
-    layers += [fn() for _, fn in items]
+        buckets[_bin(c.get("depth", 0.5))].append((yy, lambda c=c: draw_character(c, t, dur)))
+    for o in scene.get("objects") or []:
+        yy = track_value(o.get("track"), "y", t, o.get("y", 900))
+        buckets[_bin(o.get("depth", 0.5))].append((yy, lambda o=o: draw_object(o, t)))
+    parts = {}
+    for name, items in buckets.items():
+        items.sort(key=lambda it: it[0])  # painter's order by base line: nearer things overlap farther ones
+        parts[name] = "".join(fn() for _, fn in items)
+    parts["back"] = bbody + parts["back"]
+    fxs = []
     for fx in scene.get("effects") or []:
         name = fx if isinstance(fx, str) else fx.get("type")
         opts = {} if isinstance(fx, str) else fx
         if name == "dust":
-            layers.append(fx_dust(t))
+            fxs.append(fx_dust(t))
         elif name == "fireflies":
-            layers.append(fx_fireflies(t))
+            fxs.append(fx_fireflies(t))
         elif name == "rain":
-            layers.append(fx_rain(t))
+            fxs.append(fx_rain(t))
         elif name == "snow":
-            layers.append(fx_snow(t))
+            fxs.append(fx_snow(t))
         elif name == "sparkles":
-            layers.append(fx_sparkles(t, opts.get("x", 960), opts.get("y", 500), opts.get("spread", 260)))
-        elif name == "vignette":
-            pass
-    world = "".join(layers)
-    tf = f'translate({W / 2},{H / 2}) scale({f(zoom)}) translate({f(-W / 2 - cx)},{f(-H / 2 - cy)})'
+            fxs.append(fx_sparkles(t, opts.get("x", 960), opts.get("y", 500), opts.get("spread", 260)))
+    tf = f'translate({W / 2},{H / 2}) rotate({f(rot)}) scale({f(zoom)}) translate({f(-W / 2 - cx)},{f(-H / 2 - cy)})'
     overlay = fx_vignette() if "vignette" in (scene.get("effects") or []) else ""
     fade = ""
     fi, fo = float(scene.get("fadeIn", 0.4)), float(scene.get("fadeOut", 0.4))
     op = max(clamp(1 - t / fi) if fi > 0 else 0, clamp(1 - (dur - t) / fo) if fo > 0 else 0)
     if op > 0.01:
         fade = f'<rect width="{W}" height="{H}" fill="#000" opacity="{f(op)}"/>'
+    if layer is None:
+        body = f'<g transform="{tf}">{parts["back"]}{parts["mid"]}{parts["front"]}{"".join(fxs)}</g>{overlay}{fade}'
+    elif layer in parts:
+        body = f'<g transform="{tf}">{parts[layer]}</g>'
+    elif layer == "overlay":
+        body = f'<g transform="{tf}">{"".join(fxs)}</g>{overlay}{fade}'
+    else:
+        raise ValueError(f"unknown layer {layer!r}")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {W} {H}">'
-            f"<defs>{defs}{bdefs}</defs><g transform=\"{tf}\">{world}</g>{overlay}{fade}</svg>")
+            f"<defs>{defs}{bdefs}</defs>{body}</svg>")
