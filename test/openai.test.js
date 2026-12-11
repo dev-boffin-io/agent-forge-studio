@@ -67,3 +67,14 @@ test('non-Gemini providers: extra_content is never sent on the wire', async (t) 
   assert.equal(out.content, 'ok');
   assert.equal(sent().messages[0].tool_calls[0].extra_content, undefined);
 });
+
+test('repairs near-JSON tool arguments before the agent sees them', async (t) => {
+  mockFetch(t, () => sse([
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_repair', function: { name: 'read_file', arguments: '{"path": "a.txt", "all": folse,}' } }] } }] },
+    { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+  ]));
+
+  const out = await openai.chatStream({ provider: { id: 'openai', type: 'openai', endpoint: 'https://api.openai.com/v1' }, model: 'gpt-4o', messages: history, tools: [] });
+
+  assert.deepEqual(out.toolCalls[0].function.arguments, { path: 'a.txt', all: false });
+});

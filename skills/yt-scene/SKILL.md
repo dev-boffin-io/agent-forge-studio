@@ -7,6 +7,8 @@ Any scene that needs a picture: a person, a place, a map, an object, a mood. Nev
 ## How
 1. Split the script into scenes. For each scene note its narration length in seconds.
 2. Call `scene_render` once per scene with `duration` = that length, `format: "mp4"`, `width: 1280`.
+   If the scene is large, first write it to `scenes/<name>.json` (a plain JSON object), then call
+   `scene_render` with `sceneFile: "scenes/<name>.json"` instead of pasting nested JSON into the tool call.
 3. Pick the background preset that fits the place and `time` (day / dusk / night):
    attic, forest, meadow, night_village, cave, room, desert, sea, parchment (map table).
 4. Put 1–2 characters on the ground (y 900–980, scale 1.3–1.6). Use `track` keyframes so they do something:
