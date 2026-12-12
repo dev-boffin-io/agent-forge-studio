@@ -17,6 +17,7 @@ const lsp = require('./lib/lsp');
 const snapshot = require('./lib/snapshot');
 const skills = require('./lib/skills');
 const procs = require('./lib/procs');
+const workers = require('./lib/workers');
 const terminal = require('./lib/terminal');
 const ws = require('./lib/workspace');
 const sessions = require('./lib/sessions');
@@ -267,6 +268,18 @@ async function handleApi(req, res, url) {
     const type = ['openai', 'anthropic'].includes(b.type) ? b.type : 'ollama';
     const models = await llm.listModels({ type, endpoint: b.endpoint, apiKey: key, headers: b.headers });
     return sendJson(res, 200, { ok: true, count: models.length, models: models.slice(0, 50).map((m) => m.name) });
+  }
+
+  if (pathname === '/api/workers' && method === 'GET') return sendJson(res, 200, await workers.list());
+  if (pathname === '/api/workers/start-all' && method === 'POST') { await workers.startAll(); return sendJson(res, 200, await workers.list()); }
+  if (pathname === '/api/workers/stop-all' && method === 'POST') { await workers.stopAll(); return sendJson(res, 200, await workers.list()); }
+  if (seg[1] === 'workers' && seg.length === 4 && workers.NAMES.includes(seg[2])) {
+    const w = seg[2], act = seg[3];
+    if (act === 'logs' && method === 'GET') return sendJson(res, 200, { name: w, lines: workers.logs(w) });
+    if (method === 'POST' && act === 'start') { try { return sendJson(res, 200, await workers.start(w)); } catch (e) { return sendJson(res, 400, { error: e.message }); } }
+    if (method === 'POST' && act === 'stop') return sendJson(res, 200, await workers.stop(w));
+    if (method === 'POST' && act === 'restart') { await workers.stop(w); try { return sendJson(res, 200, await workers.start(w)); } catch (e) { return sendJson(res, 400, { error: e.message }); } }
+    if ((method === 'PUT' || method === 'POST') && act === 'always-on') { const b = await readBody(req); workers.setAlwaysOn(w, !!b.enabled); return sendJson(res, 200, await workers.status(w)); }
   }
 
   if (pathname === '/api/processes' && method === 'GET') {
@@ -1189,6 +1202,7 @@ if (require.main === module) (async () => {
     });
     server.listen(port, args.host, () => {
       if (cfg.loadConfig().snapshots !== false) snapshot.warmUp().catch(log.swallow('boot', 'snapshot warm-up failed'));   // background: never delays a message
+      workers.autostart();   // workers flagged "always on" in the Workers tab
             console.log(`agent-forge-studio  dir: ${workDir}`);
       const shownHost = /^(0\.0\.0\.0|::|::0)$/.test(args.host) ? 'localhost' : args.host;
       const tokenPart = guard.tokenRequired ? `/?token=${guard.token}` : '';

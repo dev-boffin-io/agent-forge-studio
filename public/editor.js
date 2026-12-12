@@ -92,11 +92,15 @@
 
   function showView(which) {
     const editor = which === 'editor';
-    $('agentView').hidden = editor;
+    const wk = which === 'workers';
+    $('agentView').hidden = editor || wk;
     $('editorView').hidden = !editor;
-    $('viewAgentTab').classList.toggle('active', !editor);
+    if ($('workersView')) $('workersView').hidden = !wk;
+    if ($('viewWorkersTab')) { $('viewWorkersTab').classList.toggle('active', wk); $('viewWorkersTab').setAttribute('aria-selected', String(wk)); }
+    if (wk && window.AFS_workers) window.AFS_workers.open();
+    $('viewAgentTab').classList.toggle('active', !editor && !wk);
     $('viewEditorTab').classList.toggle('active', editor);
-    $('viewAgentTab').setAttribute('aria-selected', String(!editor));
+    $('viewAgentTab').setAttribute('aria-selected', String(!editor && !wk));
     $('viewEditorTab').setAttribute('aria-selected', String(editor));
     document.body.classList.toggle('ed-page', editor);
     if (!editor) closeSheet();
@@ -1827,6 +1831,7 @@
   function bind() {
     $('viewAgentTab').addEventListener('click', () => showView('agent'));
     $('viewEditorTab').addEventListener('click', () => showView('editor'));
+    if ($('viewWorkersTab')) $('viewWorkersTab').addEventListener('click', () => showView('workers'));
     if ($('openEditorBtn')) $('openEditorBtn').addEventListener('click', () => showView('editor'));
     $('edBack').addEventListener('click', () => showView('agent'));
     $('edSplit').addEventListener('click', splitSelected);

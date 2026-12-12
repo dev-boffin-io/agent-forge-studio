@@ -228,6 +228,14 @@ cd workers/graphics && pip install -r requirements.txt && uvicorn main:app --hos
 cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8105   # optional: 3D / cinematic (needs Blender)
 ```
 
+- **Workers tab** — the studio can start, stop and tail each worker for you. It launches one helper,
+  `afs-workers` (from a source checkout it uses `workers/afs_workers.py` directly). For a single-file
+  install build it with `pip install pyinstaller fastapi uvicorn pydantic pillow cairosvg edge-tts httpx`
+  and `npm run build:workers`, then put `dist/afs-workers` next to the studio binary (or set
+  `AFS_WORKERS_BIN` / `workersBin`). Release downloads use the names `afs-workers-<os>-<arch>`; keep the
+  matching file next to the studio binary. “Always on” is saved in `<studio home>/workers.json` and
+  survives restarting the studio.
+
 - **Voice / languages** — each sentence's language is detected from its script and spoken with a
   native edge-tts voice (Bengali, Hindi, Arabic, Japanese, … and mixed text). Only Latin-script
   text needs a hint: `"voiceLang": "es"`. Force a single voice with `"ttsVoice"`, tune pacing with

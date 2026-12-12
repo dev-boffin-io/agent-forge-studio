@@ -15,7 +15,8 @@
     "build": "node scripts/build.js",
     "check": "node scripts/check.js",
     "test": "node --test \"test/**/*.test.js\"",
-    "lint": "node scripts/lint.js"
+    "lint": "node scripts/lint.js",
+    "build:workers": "python scripts/build-workers.py"
   },
   "bin": {
     "agent-forge-studio": "server.js",

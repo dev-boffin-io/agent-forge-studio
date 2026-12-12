@@ -37,6 +37,7 @@
   <nav class="viewtabs" aria-label="Workspace views">
     <button id="viewAgentTab" class="viewtab active" type="button" data-view="agent" aria-selected="true">Agent</button>
     <button id="viewEditorTab" class="viewtab" type="button" data-view="editor" aria-selected="false">Editor</button>
+    <button id="viewWorkersTab" class="viewtab" type="button" data-view="workers" aria-selected="false">Workers <span id="workersBadge" class="wk-badge" hidden></span></button>
     <span class="viewtab-spacer"></span>
     <span id="editorTabStatus" class="status" hidden></span>
   </nav>
@@ -117,6 +118,17 @@
         </form>
       </div>
     </section>
+  </main>
+
+  <main id="workersView" class="workers-view" hidden>
+    <div class="wk-bar">
+      <button id="wkStartAll" class="btn primary small" type="button">▶ Start all</button>
+      <button id="wkStopAll" class="btn danger small" type="button">■ Stop all</button>
+      <button id="wkRefresh" class="btn ghost small" type="button">↻ Refresh</button>
+      <span id="wkLauncher" class="wk-dim"></span>
+    </div>
+    <div id="wkList" class="wk-list"></div>
+    <pre id="wkLog" class="wk-log" hidden></pre>
   </main>
 
   <main id="editorView" class="editor-view" hidden>
@@ -505,5 +517,6 @@
   <script src="/markdown.js"></script>
   <script src="/app.js"></script>
   <script src="/editor.js"></script>
+  <script src="/workers.js"></script>
 </body>
 </html>
