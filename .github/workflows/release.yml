@@ -81,7 +81,7 @@ jobs:
         run: npm run build:workers
       - name: Sign worker binary (macOS)
         if: runner.os == 'macOS'
-        run: codesign --sign - dist/afs-workers
+        run: codesign --force --sign - dist/afs-workers
       - name: Rename binaries
         shell: bash
         run: |
