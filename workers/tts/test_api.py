@@ -43,6 +43,7 @@ def post(body):
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg unavailable")
 class SynthTests(unittest.TestCase):
     def setUp(self):
+        sys.modules["edge_tts"] = fake
         self.tmp = Path(tempfile.mkdtemp())
         main._out_dir = lambda: self.tmp
         main._RETRIES = 3

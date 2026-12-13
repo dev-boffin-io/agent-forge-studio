@@ -54,6 +54,16 @@ const TEXTS = [
 
 /* ---------- pure: colours, validation, graph ---------- */
 
+test('ffmpeg list parsing accepts old and new filter flag widths', () => {
+  const v7 = ' ... ass               V->V       Render ASS\n V..... libx264             H.264\n';
+  const v8 = ' .. ass                V->V       Render ASS\n V..... libx264             H.264\n';
+  for (const text of [v7, v8]) {
+    const names = layer.parseListNames(text);
+    assert.ok(names.has('ass'), 'the ass filter is found');
+    assert.ok(names.has('libx264'), 'the libx264 encoder is found');
+  }
+});
+
 test('parseBackground: colourless words, hex, names and a clear error', () => {
   for (const v of [undefined, null, '', 'transparent', 'None', 'colorless']) assert.equal(layer.parseBackground(v), null);
   assert.equal(layer.parseBackground('#1a2a6c'), '1a2a6c');

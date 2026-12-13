@@ -47,6 +47,9 @@ def dominant_hz(path: Path) -> float:
 
 
 class VoiceCasting(unittest.TestCase):
+    def setUp(self):
+        sys.modules["edge_tts"] = fake
+
     def test_inline_markup_pause_and_unknown_tags(self):
         segs = voicecast.parse_markup("Hello. [sad] I miss you. [pause:0.8] [happy:0.5] We won! [ON SCREEN: x]")
         self.assertEqual([s["emotion"] for s in segs], [None, "sad", "happy"])
@@ -101,6 +104,7 @@ class VoiceCasting(unittest.TestCase):
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg unavailable")
 class Dialogue(unittest.TestCase):
     def setUp(self):
+        sys.modules["edge_tts"] = fake
         self.tmp = Path(tempfile.mkdtemp())
         main._out_dir = lambda: self.tmp
         main._RETRIES = 1
@@ -164,6 +168,9 @@ class Dialogue(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg unavailable")
 class MusicGen(unittest.TestCase):
+    def setUp(self):
+        sys.modules["edge_tts"] = fake
+
     def test_each_mood_renders_the_requested_length(self):
         tmp = Path(tempfile.mkdtemp())
         try:
