@@ -58,6 +58,24 @@ test('editor UI: text clips expose the kinetic animation styles', () => {
   assert.match(editor, /anim === 'caption'/);
 });
 
+test('editor UI: Workers tab, badge and manager script are wired', () => {
+  const workers = fs.readFileSync(path.join(root, 'public', 'workers.js'), 'utf8');
+  assert.match(html, /id="viewWorkersTab"[^>]*data-view="workers"/);
+  assert.match(html, /id="workersView"/);
+  assert.match(html, /id="workersBadge"/);
+  assert.match(html, /<script src="\/workers\.js"><\/script>/);
+  assert.match(editor, /showView\('workers'\)/);
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const wanted = new Set([...workers.matchAll(/\$\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]));
+  assert.deepEqual([...wanted].filter((id) => !ids.has(id)), []);
+});
+
+test('editor UI: top-level views hide correctly and mobile tabs stay visible', () => {
+  const css = fs.readFileSync(path.join(root, 'public', 'style.css'), 'utf8');
+  assert.match(css, /\.layout\[hidden\][^{]*\{[^}]*display:\s*none/);
+  assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.viewtabs\s*\{[^}]*grid-template-columns/);
+});
+
 test('editor page: chat header opens the Editor (no Auto-Forge button), dock + Auto tab exist', () => {
   const fs = require('node:fs');
   const path = require('node:path');

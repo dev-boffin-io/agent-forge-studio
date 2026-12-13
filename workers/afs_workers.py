@@ -4,13 +4,16 @@
     afs-workers list                       # name, default port, folder
     afs-workers run tts                    # run ONE worker in the foreground (what the studio's Workers tab spawns)
     afs-workers run render --port 9102 --host 127.0.0.1
+    afs-workers run tts --check            # import one worker and exit (build/CI smoke test)
+    afs-workers check                      # import all five workers; non-zero exit if any fails
     afs-workers all                        # run every worker, each in its own child process; Ctrl+C stops all
 
 Each worker still runs as its own process (render/graphics/blender all have a module called `core`, so they can't share
 one interpreter). The studio binary starts/stops them through `afs-workers run <name>` — see lib/workers.js.
 
 From source:   python workers/afs_workers.py run tts
-As a binary:   python scripts/build-workers.py   ->  dist/afs-workers[.exe]
+As a binary:   python scripts/build-workers.py --onefile   ->  dist/afs-workers[.exe]
+Or a folder:   python scripts/build-workers.py --onedir    ->  dist/afs-workers/afs-workers[.exe]
 """
 from __future__ import annotations
 
@@ -73,6 +76,20 @@ def self_cmd(*args: str) -> list[str]:
     return [sys.executable, str(Path(__file__).resolve()), *args]
 
 
+def check_one(name: str) -> None:
+    load_app(name)
+    print(f"{name}: ok", flush=True)
+
+
+def check_all() -> int:
+    failed = [name for name in WORKERS if subprocess.run(self_cmd("run", name, "--check"), timeout=120).returncode]
+    if failed:
+        print(f"afs-workers: worker import failed: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    print(f"afs-workers: all {len(WORKERS)} workers import OK", flush=True)
+    return 0
+
+
 def run_all(host: str, only: list[str]) -> int:
     names = only or list(WORKERS)
     kids = {n: subprocess.Popen(self_cmd("run", n, "--host", host, "--port", str(WORKERS[n]))) for n in names}
@@ -93,10 +110,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="afs-workers", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
+    sub.add_parser("check")
     r = sub.add_parser("run")
     r.add_argument("name", choices=list(WORKERS))
     r.add_argument("--host", default="127.0.0.1")
     r.add_argument("--port", type=int)
+    r.add_argument("--check", action="store_true", help="import the worker and exit")
     a = sub.add_parser("all")
     a.add_argument("--host", default="127.0.0.1")
     a.add_argument("only", nargs="*", help="subset of workers (default: all)")
@@ -105,8 +124,13 @@ def main(argv=None) -> int:
         for n, p in WORKERS.items():
             print(f"{n}\t{p}")
         return 0
+    if args.cmd == "check":
+        return check_all()
     if args.cmd == "run":
-        run_one(args.name, args.host, args.port or WORKERS[args.name])
+        if args.check:
+            check_one(args.name)
+        else:
+            run_one(args.name, args.host, args.port or WORKERS[args.name])
         return 0
     return run_all(args.host, args.only)
 

@@ -100,6 +100,7 @@ select { min-width: 200px; }
   grid-template-columns: 230px 240px 1fr;
   min-height: 0;
 }
+.layout[hidden], #agentView[hidden] { display: none; }
 
 .pane { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); overflow: hidden; }
 .layout > .chat { border-right: none; }
@@ -686,7 +687,12 @@ body.jobs-running .tree-dl[data-build] { opacity: .3; pointer-events: none; }   
   .ed-ruler-label, .ed-track-label { flex-basis: 112px; width: 112px; }
 }
 @media (max-width: 900px) {
-  .viewtabs { padding: 0 10px; }
+  .viewtabs {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px; padding: 0 6px; width: 100%; overflow: hidden;
+  }
+  .viewtab { min-width: 0; padding: 10px 4px; font-size: 12px; white-space: nowrap; text-align: center; }
+  .viewtab-spacer, #editorTabStatus { display: none; }
   .editor-view { overflow-y: auto; }
   .ed-head { padding: 7px 9px; }
   .ed-project-pick select { min-width: 150px; max-width: 56vw; }
@@ -779,7 +785,7 @@ body.ed-page .editor-view { min-height: 0; height: 100%; }
 }
 
 /* ---------- Workers tab ---------- */
-.workers-view { padding: 14px 16px; overflow: auto; max-width: 900px; margin: 0 auto; width: 100%; }
+.workers-view { flex: 1 1 auto; min-height: 0; padding: 14px 16px; overflow: auto; max-width: 900px; margin: 0 auto; width: 100%; }
 .workers-view[hidden] { display: none; }
 .wk-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .wk-dim { color: var(--muted, #8b93a1); font-size: 12px; }
