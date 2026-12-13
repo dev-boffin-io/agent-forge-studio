@@ -9,7 +9,7 @@ data and every import they use is scanned out of the sources and forced in with
 --hidden-import/--collect-all. After PyInstaller finishes, the built launcher runs `check` (one
 child process per worker) so a missing module or library fails the build instead of at runtime.
 
-Needs: pip install pyinstaller fastapi uvicorn pydantic pillow cairosvg edge-tts httpx
+Needs: pip install -r workers/requirements.txt
 ffmpeg, whisper and blender stay external tools. Build on each OS; PyInstaller cannot cross-compile."""
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ def main() -> int:
     missing_required = [m for m in REQUIRED if not available(m)]
     if missing_required:
         return fail("missing required modules: " + ", ".join(missing_required) +
-                    " — run: pip install pyinstaller fastapi uvicorn pydantic pillow edge-tts")
+                    " — run: pip install -r workers/requirements.txt")
     for name in WORKERS:
         if not (ROOT / "workers" / name / "main.py").is_file():
             return fail(f"missing worker source: workers/{name}/main.py")

@@ -3,7 +3,9 @@
 Runs as a tiny FastAPI service so the Node app stays zero-runtime-dependency and the
 heavy audio stack lives in its own Python environment. Start it with:
 
-    pip install -r requirements.txt
+    From the repository root:
+    pip install -r workers/requirements.txt
+    cd workers/tts
     uvicorn main:app --host 127.0.0.1 --port 8101
 
 Endpoints:

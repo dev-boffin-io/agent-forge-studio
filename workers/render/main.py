@@ -1,6 +1,8 @@
 """Render worker — assembles the final video with ffmpeg (see core.py).
 
-    pip install -r requirements.txt     # also needs ffmpeg + ffprobe on PATH
+    From the repository root:
+    pip install -r workers/requirements.txt     # also needs ffmpeg + ffprobe on PATH
+    cd workers/render
     uvicorn main:app --host 127.0.0.1 --port 8102
 
 Endpoints:

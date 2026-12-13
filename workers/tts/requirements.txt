@@ -1,4 +1,0 @@
-fastapi
-uvicorn
-pydantic
-edge-tts>=7.0

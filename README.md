@@ -221,16 +221,21 @@ Auto-Forge needs three small local workers plus `ffmpeg`/`ffprobe` on PATH (opti
 (`pkg install ffmpeg` on Termux, `apt install ffmpeg` on Debian).
 
 ```bash
-cd workers/tts      && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8101
-cd workers/render   && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8102
-cd workers/captions && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8103
-cd workers/graphics && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8104   # optional
-cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8105   # optional: 3D / cinematic (needs Blender)
+pip install -r workers/requirements.txt
+
+# start each worker from the repository root, in its own terminal
+(cd workers/tts      && uvicorn main:app --host 127.0.0.1 --port 8101)
+(cd workers/render   && uvicorn main:app --host 127.0.0.1 --port 8102)
+(cd workers/captions && uvicorn main:app --host 127.0.0.1 --port 8103)
+(cd workers/graphics && uvicorn main:app --host 127.0.0.1 --port 8104)   # optional
+(cd workers/blender  && uvicorn main:app --host 127.0.0.1 --port 8105)   # optional: 3D / cinematic (needs Blender)
 ```
 
+See `workers/README.md` for the worker overview, tests and external-tool requirements.
+
 - **Workers tab** — the studio can start, stop and tail each worker for you. It launches one helper,
-  `afs-workers` (from a source checkout it uses `workers/afs_workers.py` directly). For a single-file
-  install run `pip install pyinstaller fastapi uvicorn pydantic pillow cairosvg edge-tts httpx` and
+  `afs-workers` (from a source checkout it uses `workers/afs_workers.py` directly). Install all worker
+  dependencies with `make worker-deps` (or `pip install -r workers/requirements.txt`), then run
   `make worker` (or `npm run build:workers`); `make worker-onedir` produces a folder build instead.
   The helper bundles all five workers and verifies them with `afs-workers check` after building. Put
   `dist/afs-workers` next to the studio binary (or set `AFS_WORKERS_BIN` / `workersBin`). Release
@@ -297,7 +302,7 @@ cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --hos
   found. For Bengali text install a Bengali font (`pkg install fontconfig-utils` + Noto Sans Bengali, or set `YT_GRAPHICS_FONT`
   for the fallback renderer). Knobs: `YT_GRAPHICS_RENDERER` (force one), `YT_GRAPHICS_JOBS` (default 2), `YT_GRAPHICS_MAX_PX`
   (4096), `YT_GRAPHICS_MAX_FRAMES` (300), `YT_GRAPHICS_TIMEOUT`, `YT_GRAPHICS_OUT_DIR`; Studio config: `workers.graphics`,
-  `graphicsTimeoutMs`. Tests: `cd workers/graphics && python -m unittest test_core test_api`.
+  `graphicsTimeoutMs`. Tests: `cd workers/graphics && python -m unittest test_core test_scene test_api`.
 
   **`scene_render`** (graphics worker, `workers/graphics/scene_kit.py`) builds finished, animated story visuals from a short JSON
   description: 9 background presets × day/dusk/night with parallax, characters (hair styles, expressions, blinking, walk cycle,
@@ -318,7 +323,8 @@ cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --hos
   worker on a PC with a GPU and set `workers.blender` to its URL (like every worker it receives absolute paths, so the workspace
   folder must be visible at the same path on both machines, e.g. a shared/synced folder). For flat 2D story art keep using `scene_render` (much faster).
   Setup: `apt install blender ffmpeg` (or the Blender installer, or `YT_BLENDER_BIN`), then
-  `cd workers/blender && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8105`. See
+  `pip install -r workers/requirements.txt` and
+  `cd workers/blender && uvicorn main:app --host 127.0.0.1 --port 8105`. See
   `workers/blender/README.md` and `skills/yt-blender/SKILL.md`. Tests: `cd workers/blender && python -m unittest discover`.
 - **Live progress, timeline review and cancel** — the render worker reports `stage` / `detail` /
   `progress` (probing → encoding `segment 12/48` → joining → audio → done) and the Auto-Forge panel
@@ -336,10 +342,12 @@ cd workers/blender  && pip install -r requirements.txt && uvicorn main:app --hos
   Limits: the render itself is a batch ffmpeg job — edits made while it is encoding are not applied to
   it (cancel and render again; unchanged cuts come from the cache). Previews play the source clips,
   without transitions or effects.
-- Worker tests (need `ffmpeg`; `pip install httpx2` for the API tests):
-  `cd workers && python -m unittest test_jobs`, `cd workers/render && python -m unittest test_core test_api`,
-  `cd workers/tts && python -m unittest test_langvoice test_api`,
-  `cd workers/captions && python -m unittest test_api`. JS tests: `npm test`.
+- Worker tests (need `ffmpeg`; install `workers/requirements.txt` for the API test client):
+  `cd workers && python -m unittest test_jobs`, `cd workers/render && python -m unittest test_core test_overlay_pillow test_api`,
+  `cd workers/tts && python -m unittest test_langvoice test_api test_expressive`,
+  `cd workers/captions && python -m unittest test_api`,
+  `cd workers/graphics && python -m unittest test_core test_scene test_api`,
+  `cd workers/blender && python -m unittest test_core test_driver test_api`. JS tests: `npm test`.
 
 
 ## Editor page (formerly the Auto-Forge button)

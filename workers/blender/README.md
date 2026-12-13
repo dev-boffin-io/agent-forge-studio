@@ -6,7 +6,10 @@ Headless Blender renders for 3D story videos, cinematic shots and VFX. Optional:
 # 1) install Blender (the worker only needs the `blender` binary) and ffmpeg
 #    Debian/Ubuntu/proot: apt install blender ffmpeg      Windows/macOS: Blender Foundation installer
 #    (or point YT_BLENDER_BIN at the executable)
-cd workers/blender && pip install -r requirements.txt && uvicorn main:app --host 127.0.0.1 --port 8105
+# 2) from the repository root: install the shared worker dependencies
+pip install -r workers/requirements.txt
+# 3) start this worker
+cd workers/blender && uvicorn main:app --host 127.0.0.1 --port 8105
 curl 'http://127.0.0.1:8105/health?probe=1'      # Blender version + GPU devices it can use
 ```
 

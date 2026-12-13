@@ -1,4 +1,4 @@
-"""Run with:  python -m unittest test_api   (needs fastapi, httpx2, ffmpeg)"""
+"""Run with:  python -m unittest test_api   (needs fastapi, httpx, ffmpeg; see workers/requirements.txt)"""
 import subprocess, shutil, tempfile, threading, time, unittest
 from pathlib import Path
 
