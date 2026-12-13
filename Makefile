@@ -1,25 +1,30 @@
 PYTHON ?= python3
 NPM ?= npm
 
-.PHONY: all build worker workers worker-onedir workers-onedir check test
+.DEFAULT_GOAL := all
 
-all: build
+.PHONY: all build worker workers worker-onedir workers-onedir check test help
 
-build:
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+all: build ## Build the studio binary (default)
+
+build: ## Build the single-file studio binary
 	$(NPM) run build
 
-worker:
+worker: ## Build the one-file afs-workers launcher
 	$(PYTHON) scripts/build-workers.py --onefile
 
-workers: worker
+workers: worker ## Alias for worker
 
-worker-onedir:
+worker-onedir: ## Build the folder-based afs-workers launcher
 	$(PYTHON) scripts/build-workers.py --onedir
 
-workers-onedir: worker-onedir
+workers-onedir: worker-onedir ## Alias for worker-onedir
 
-check:
+check: ## Run the repository checks
 	$(NPM) run check
 
-test:
+test: ## Run the JavaScript test suite
 	$(NPM) test
