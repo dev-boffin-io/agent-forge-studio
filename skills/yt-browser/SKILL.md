@@ -1,6 +1,6 @@
 # yt-browser
 
-Drive the real YouTube Studio UI in the shared visible Chromium window (browser_* tools).
+Drive the real YouTube Studio UI in the shared visible browser window (the system default browser when it is Chromium-based or Firefox) (browser_* tools).
 Use this when the Data API cannot do the job: channel customization, end screens, cards,
 Info/Settings tabs, some upload dialogs, comments moderation quirks. The human watches the
 window — act like a person, not a script.
@@ -23,7 +23,7 @@ window — act like a person, not a script.
   - `input[type=file]` — the hidden file input YouTube uses for uploads
 - Slow UI: `browser_wait` after clicks that open dialogs; `browser_scroll` to reveal
   "Visibility" radios or the Description box; `browser_press Escape` to close menus.
-- YouTube is shadow-DOM heavy — Playwright selectors pierce open shadow roots automatically;
+- YouTube is shadow-DOM heavy — every selector form pierces open shadow roots automatically (and same-origin iframes); chain steps with ` >> `;
   the snapshot already walks it for you.
 
 ## Standard flows

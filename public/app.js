@@ -2234,7 +2234,7 @@ async function pfLaunchBrowser() {
   const btn = $('launchBrowser');
   const status = $('launchBrowserStatus');
   btn.disabled = true;
-  status.textContent = 'launching Chromium…';
+  status.textContent = 'launching browser…';
   try {
     const r = await api('/api/browser/open', { method: 'POST', body: '{}' });
     status.textContent = r && r.ok ? '✓ automation window is open — the agent can see and click it' : 'could not open: ' + ((r && r.error) || 'unknown error');

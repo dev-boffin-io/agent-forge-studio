@@ -912,13 +912,13 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/api/browser/open' && method === 'POST') {
     const browser = require('./lib/browser');
-    if (typeof browser.havePlaywright === 'function' && !browser.havePlaywright()) {
-      return sendJson(res, 200, { ok: false, error: 'playwright not installed — run: npm install playwright && npx playwright install chromium' });
+    if (typeof browser.haveBrowser === 'function' && !browser.haveBrowser()) {
+      return sendJson(res, 200, { ok: false, error: (browser.browserInfo().error || 'no supported browser found') });
     }
     try {
       const { page } = await browser.ensureBrowser({ headless: false });
       if (!/studio\.youtube\.com/.test(page.url())) await page.goto('https://studio.youtube.com', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
-      return sendJson(res, 200, { ok: true, url: page.url(), auth: typeof browser.authInfo === 'function' ? browser.authInfo() : {} });
+      return sendJson(res, 200, { ok: true, url: page.url(), browser: (browser.lastBrowserInfo() || {}).label, auth: typeof browser.authInfo === 'function' ? browser.authInfo() : {} });
     } catch (e) { log.warn('browser', 'open failed', e); return sendJson(res, 200, { ok: false, error: e.message }); }
   }
   if (pathname === '/api/browser/close' && method === 'POST') {
