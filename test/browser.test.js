@@ -93,6 +93,9 @@ test('auth dir is created on save path (no launch required)', () => {
   assert.ok(browser.AUTH_FILE().endsWith(path.join('browser', 'youtube.auth.json')));
 });
 
-test('playwright is resolvable (installed as a dependency)', () => {
-  assert.equal(browser.havePlaywright(), true);
+test('no npm dependency is needed for the browser tools', () => {
+  const pkg = require('../package.json');
+  assert.deepEqual(Object.keys(pkg.dependencies || {}), []);
+  assert.equal(typeof browser.haveBrowser(), 'boolean');
+  assert.equal(browser.havePlaywright, browser.haveBrowser);
 });
