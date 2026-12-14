@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live storyboard</title>
+<style>
+:root{color-scheme:dark light;--bg:#0f1117;--card:#181b24;--fg:#e8eaf0;--mut:#8a90a2;--ok:#3ecf8e;--busy:#f5b942;--err:#ef5b5b}
+@media (prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#fff;--fg:#1b1e27;--mut:#666d80}}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:12px}
+h1{font-size:18px;margin:0 0 4px}.meta{color:var(--mut);font-size:13px;margin-bottom:10px}
+select{background:var(--card);color:var(--fg);border:1px solid var(--mut);border-radius:6px;padding:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.sc{background:var(--card);border-radius:10px;padding:10px;border-left:4px solid var(--mut)}
+.sc.ready{border-color:var(--ok)}.sc.voice,.sc.visual{border-color:var(--busy)}.sc.error{border-color:var(--err)}
+.top{display:flex;justify-content:space-between;font-size:12px;color:var(--mut)}.k{font-weight:600;text-transform:uppercase}
+.n{margin:6px 0;font-size:14px}.v{font-size:12px;color:var(--mut);white-space:pre-wrap;max-height:5.5em;overflow:hidden}
+.log{margin-top:12px;font-size:12px;color:var(--mut)}
+</style></head><body>
+<h1 id="t">Live storyboard</h1><div class="meta"><select id="pick"></select> <span id="m"></span></div>
+<div class="grid" id="g"></div><div class="log" id="l"></div>
+<script>
+const $=(i)=>document.getElementById(i);let slug=new URLSearchParams(location.search).get('slug')||'';
+async function j(u){const r=await fetch(u);return r.json()}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function tick(){
+  try{
+    const l=(await j('/api/storyboard/list')).boards||[];
+    $('pick').innerHTML=l.map(b=>`<option value="${esc(b.slug)}"${b.slug===slug?' selected':''}>${esc(b.idea||b.slug)}</option>`).join('');
+    if(!slug&&l[0])slug=l[0].slug;
+    if(!slug)return;
+    const b=(await j('/api/storyboard?slug='+encodeURIComponent(slug))).board;if(!b)return;
+    $('t').textContent=b.title||b.idea||'Live storyboard';
+    $('m').textContent=[b.status,b.step&&'step: '+b.step,b.videoType,b.aspect,b.final&&'final: '+b.final].filter(Boolean).join(' · ');
+    $('g').innerHTML=b.scenes.map((s,i)=>`<div class="sc ${esc(s.state)}"><div class="top"><span class="k">${i+1}. ${esc(s.kind)}</span><span>${Number(s.duration).toFixed(1)}s · ${esc(s.state)}</span></div><div class="n">${esc(s.narration)}</div><div class="v">${esc(s.error||s.clip||JSON.stringify(s.visual))}</div></div>`).join('');
+    $('l').textContent=b.log.map(x=>x.message).join('\n');
+  }catch(e){}
+}
+$('pick').onchange=e=>{slug=e.target.value;tick()};tick();setInterval(tick,2000);
+</script></body></html>

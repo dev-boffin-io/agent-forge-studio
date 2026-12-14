@@ -910,6 +910,45 @@ async function handleApi(req, res, url) {
     emit('done', { text: '' });
     return res.end();
   }
+  if (pathname === '/api/storyboard/list' && method === 'GET') {
+    const sb = require('./lib/storyboard');
+    sb.loadAll(cfg.getWorkDir());
+    return sendJson(res, 200, { boards: sb.list() });
+  }
+  if (pathname === '/api/storyboard' && method === 'GET') {
+    const sb = require('./lib/storyboard');
+    const slug = String(new URL(req.url, 'http://x').searchParams.get('slug') || '');
+    if (slug && !sb.get(slug)) sb.load(slug, path.join(cfg.getWorkDir(), 'autoforge', slug));
+    return sendJson(res, 200, { board: slug ? sb.view(slug) : null });
+  }
+  if (pathname === '/api/workflow/studio' && method === 'POST') {
+    const b = await readBody(req);
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    const emit = (event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* client gone */ } };
+    res.write(':ok\n\n');
+    const idea = String(b.idea || '').trim();
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+    try {
+      if (!idea) { emit('error', { message: 'an idea is required to start the studio flow' }); emit('done', { text: '' }); return res.end(); }
+      const studio = require('./lib/studio-flow');
+      const c = { ...cfg.loadConfig(), signal: controller.signal };
+      if (b.model) c.model = String(b.model);
+      const onQuestion = async (question, options) => new Promise((resolve) => {
+        const id = 'q_' + crypto.randomUUID().slice(0, 8);
+        pendingQuestions.set(id, { resolve, sessionId: 'autoforge' });
+        emit('question', { id, question, options });
+        setTimeout(() => { if (pendingQuestions.has(id)) { pendingQuestions.delete(id); resolve(''); } }, 600000);
+      });
+      const result = await studio.runStudioFlow({ idea, cfg: c, emit, signal: controller.signal, onQuestion, videoType: b.videoType ? String(b.videoType) : undefined, backend: b.backend ? String(b.backend) : undefined });
+      if (!result.ok) emit('error', { message: `Error in studio step "${result.failedStep}"`, failedStep: result.failedStep });
+    } catch (e) {
+      log.error('server', 'studio flow failed', e);
+      emit('error', { message: explain(e) });
+    }
+    emit('done', { text: '' });
+    return res.end();
+  }
   if (pathname === '/api/browser/open' && method === 'POST') {
     const browser = require('./lib/browser');
     if (typeof browser.haveBrowser === 'function' && !browser.haveBrowser()) {

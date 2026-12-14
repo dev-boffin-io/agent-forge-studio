@@ -1820,17 +1820,18 @@ function pfError(message) { return pfNote('✖ ' + message, 'note err'); }
 
 const AF_STEP_IDS = ['idea', 'script', 'voice', 'footage', 'render', 'thumbnail', 'upload'];
 
-function afShowPanel(idea) {
+function afShowPanel(idea, steps) {
+  const ids = Array.isArray(steps) && steps.length ? steps.map((x) => String(x.id)) : AF_STEP_IDS;
   const panel = $('autoforgePanel');
   panel.hidden = false;
   $('autoforgeIdea').textContent = idea ? '· ' + idea : '';
   const ol = $('autoforgeSteps');
   ol.innerHTML = '';
-  AF_STEP_IDS.forEach((id, i) => {
+  ids.forEach((id, i) => {
     const li = document.createElement('li');
     li.className = 'af-step';
     li.dataset.id = id;
-    li.innerHTML = `<span class="af-dot"></span><span class="af-num">${Number(i + 1)}/${Number(AF_STEP_IDS.length)}</span><span class="af-label"></span><span class="af-detail"></span><progress class="af-bar" max="1" value="0" hidden></progress>`;
+    li.innerHTML = `<span class="af-dot"></span><span class="af-num">${Number(i + 1)}/${Number(ids.length)}</span><span class="af-label"></span><span class="af-detail"></span><progress class="af-bar" max="1" value="0" hidden></progress>`;
     ol.appendChild(li);
   });
 }
@@ -1846,7 +1847,7 @@ function afSetStep(step, id, status, detail) {
 }
 
 function afHandle(ev) {
-  if (ev.id === 'start') { afShowPanel(ev.idea); setStatus('auto-forge: starting…', 'busy'); return; }
+  if (ev.id === 'start') { afShowPanel(ev.idea, ev.steps); setStatus('auto-forge: starting…', 'busy'); if (ev.storyboard) pfNote('🎞 Live storyboard: ' + ev.storyboard); return; }
   if (ev.id === 'done') {
     setStatus(ev.projectId ? 'editor: project ready' : ev.uploaded ? 'auto-forge: uploaded ✓' : 'auto-forge: finished', ev.uploaded || ev.projectId ? 'ok' : '');
     return;
@@ -2107,11 +2108,13 @@ async function startAutoForge(idea, { review = false, toEditor = false } = {}) {
   $('send').textContent = 'Stop';
   let finished = false;
   try {
-    const res = await fetch('/api/workflow/autoforge', {
+    // "studio: <idea>" runs the scene-planned studio flow (research → proposal → script → scene_plan → assets → edit → compose)
+    const studioRun = /^\s*studio:\s*/i.test(idea);
+    const res = await fetch(studioRun ? '/api/workflow/studio' : '/api/workflow/autoforge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: ac.signal,
-      body: JSON.stringify({ idea, review, toEditor, model: ($('model') && $('model').value) || state.model }),
+      body: JSON.stringify({ idea: studioRun ? idea.replace(/^\s*studio:\s*/i, '') : idea, review, toEditor, model: ($('model') && $('model').value) || state.model }),
     });
     if (!res.ok || !res.body) {
       let msg = `HTTP ${res.status}`;

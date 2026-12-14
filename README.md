@@ -350,6 +350,32 @@ See `workers/README.md` for the worker overview, tests and external-tool require
   `cd workers/blender && python -m unittest test_core test_driver test_api`. JS tests: `npm test`.
 
 
+## Studio flow — scene-planned videos (research → … → compose)
+
+A second pipeline next to classic Auto-Forge. In the chat box start it with `studio: <idea>` (HTTP: `POST /api/workflow/studio`
+with `{idea, videoType?, backend?}`); the live board opens at `/storyboard.html?slug=<slug>`.
+
+| step | what it does | writes (`autoforge/<slug>/`) |
+|---|---|---|
+| research | `topic_discover` | `research.md` |
+| proposal | title, **video type**, aspect, hook, outline (optional approval: `studio.approveProposal`) | `proposal.json` |
+| script | `yt-script` + the video type's skill (dialogue lines for `cartoon-dialogue`) | `script.md` |
+| scene_plan | JSON scenes: `footage` / `cartoon` / `explainer` / `code` / `text` (one repair retry, then a sentence-per-scene fallback) | `scene_plan.json` |
+| assets | per scene: voice (`tts_synth`, or `tts_dialogue` for cartoons) → **exact duration from ffprobe** → picture (`scene_render` cartoon, `layer_render` explainer/code/text, stock clip for footage). A failed scene is marked and skipped | `assets.json`, `voice.mp3`, `sNN.mp4` |
+| edit | cut list + ffprobe check of every clip (optional pause: `studio.reviewBeforeCompose`) | `edit.json` |
+| compose | backend render, then **ffprobe audio/video check** (audio present, aspect, duration, A/V drift, silence) — a failing check fails the step | `final.mp4`, `check.json` |
+
+Video types (`lib/pipeline-defs.js`, each has a skill): `animated-explainer`, `cinematic`, `documentary-montage`, `cartoon-dialogue`, `code-explainer`.
+Skills added: `vid-research`, `vid-proposal`, `vid-scene-plan`, `vid-animated-explainer`, `vid-cinematic`, `vid-documentary-montage`, `vid-cartoon-dialogue`, `vid-code-explainer`.
+
+Compose backends (`"compose": {"backend": ...}`), an unusable choice falls back to `native` with a warning:
+
+- `native` — the render worker (cuts + voice + music bed). Default.
+- `remotion` — real React animation for explainer/code/text scenes. Copy `templates/remotion` to a folder, `npm install` there, set `compose.remotion.dir`. See `templates/remotion/README.md`.
+- `hyperframes` — runs the command you put in `compose.hyperframes.command` (`{plan}` = compose-plan.json, `{out}`, `{dir}`); no CLI syntax is assumed.
+
+`lib/av-check.js` can also be used on its own: `check(file, {expectDuration, aspect, requireAudio})`.
+
 ## Editor page (formerly the Auto-Forge button)
 
 The **🎬 Editor** button in the chat header opens a full-screen video editor. You and the agent work on the same

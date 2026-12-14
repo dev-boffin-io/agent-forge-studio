@@ -386,6 +386,18 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(sum(c["frames"] for c in res["cuts"]), target)       # never shorter than the audio
         self.assertEqual(res["cuts"][0]["frames"], 4 * core.FPS)              # the first cut is untouched
 
+    def test_contain_fit_preserves_the_whole_frame_in_a_vertical_render(self):
+        cuts = [{"file": str(self.a), "start": 0, "dur": 2, "fit": "contain"}]
+        res = self._render(cuts, "contain.mp4", aspect="9:16")
+        self.assertEqual(res["segments"], 1)
+        info = core.probe(self.tmp / "contain.mp4")
+        self.assertEqual((info["width"], info["height"]), core.target_size("9:16", 240))
+        self.assertEqual(res["cuts"][0]["fit"], "contain")
+        contain = dict(cuts[0], frames=48, loop=False)
+        cover = dict(contain, fit="cover")
+        self.assertNotEqual(core.segment_key(contain, info["width"], info["height"]),
+                            core.segment_key(cover, info["width"], info["height"]))
+
     def test_timeline_longer_than_the_voiceover_is_trimmed(self):
         cuts = [{"file": str(self.a), "start": 0, "dur": 8}, {"file": str(self.a), "start": 8, "dur": 8},
                 {"file": str(self.b), "start": 0, "dur": 5}]

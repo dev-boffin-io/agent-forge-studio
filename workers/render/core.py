@@ -350,14 +350,25 @@ def _assign_frames(cuts: list[dict], total: float | None, fps: int = FPS) -> Non
 def _encode_segment(cut: dict, w: int, h: int, out: Path, cancel=None) -> None:
     frames = cut.get("frames") or max(1, round(cut["dur"] * FPS))
     # tpad clones the last frame if a source still runs dry, so the cut always reaches `frames`.
-    vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-          f"setsar=1,fps={FPS},tpad=stop=-1:stop_mode=clone,format=yuv420p")
     cmd = ["ffmpeg", "-y", "-v", "error"]
     if cut["loop"]:
         cmd += ["-stream_loop", "-1"]
-    cmd += ["-ss", f"{cut['start']:.3f}", "-i", cut["file"], "-frames:v", str(frames),
-            "-an", "-vf", vf, "-c:v", "libx264", "-preset", PRESET, "-crf", CRF,
-            "-pix_fmt", "yuv420p", str(out)]
+    cmd += ["-ss", f"{cut['start']:.3f}", "-i", cut["file"], "-frames:v", str(frames), "-an"]
+    if cut.get("fit") == "contain":
+        # Keep the whole source frame (cartoon scenes are authored 16:9) and fill the target frame
+        # with a blurred, cropped copy of the same clip instead of cutting the characters away.
+        fc = (f"[0:v]split=2[bg][fg];"
+              f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+              f"boxblur=luma_radius=24:luma_power=2[bg2];"
+              f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease[fg2];"
+              f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2:format=auto,setsar=1,fps={FPS},"
+              f"tpad=stop=-1:stop_mode=clone,format=yuv420p[v]")
+        cmd += ["-filter_complex", fc, "-map", "[v]"]
+    else:
+        vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+              f"setsar=1,fps={FPS},tpad=stop=-1:stop_mode=clone,format=yuv420p")
+        cmd += ["-vf", vf]
+    cmd += ["-c:v", "libx264", "-preset", PRESET, "-crf", CRF, "-pix_fmt", "yuv420p", str(out)]
     _run(cmd, f"encoding {Path(cut['file']).name}", timeout=900, cancel=cancel)
 
 
@@ -412,7 +423,8 @@ def segment_key(cut: dict, w: int, h: int) -> str:
     f = Path(cut["file"])
     st = f.stat()
     blob = json.dumps([str(f.resolve()), st.st_mtime_ns, st.st_size, round(float(cut["start"]), 3),
-                       int(cut["frames"]), bool(cut["loop"]), w, h, FPS, PRESET, CRF, "seg-v1"])
+                       int(cut["frames"]), bool(cut["loop"]), cut.get("fit") or "cover",
+                       w, h, FPS, PRESET, CRF, "seg-v2"])
     return hashlib.sha1(blob.encode()).hexdigest()[:24]
 
 
@@ -723,6 +735,7 @@ def _leftout_warnings(skipped: list[str], missing: list[str]) -> list[str]:
 def _public_cut(i: int, cut: dict, src: dict[str, float]) -> dict:
     return {"id": i, "file": cut["file"], "start": round(float(cut["start"]), 3),
             "dur": round(float(cut["dur"]), 3), "loop": bool(cut["loop"]),
+            "fit": cut.get("fit") or "cover",
             "frames": cut.get("frames"), "srcDuration": round(src.get(cut["file"], 0.0), 3)}
 
 
@@ -781,9 +794,13 @@ def normalize_cuts(raw: list[dict], total: float | None) -> tuple[list[dict], li
         if real and start >= real:
             warnings.append(f"cut {n + 1}: start is past the end of the clip; restarted at 0")
             start = 0.0
+        fit = str(c.get("fit") or "cover").lower()
+        if fit not in ("cover", "contain"):
+            warnings.append(f"cut {n + 1}: unknown fit '{fit}', using cover")
+            fit = "cover"
         cuts.append({"file": f, "start": round(start, 3), "dur": dur,
                      "loop": (not real) or (start + dur > real + 0.05),
-                     "frames": max(1, round(dur * FPS))})
+                     "fit": fit, "frames": max(1, round(dur * FPS))})
     if not cuts:
         raise RenderError("the timeline has no playable cuts", 400)
     if total:

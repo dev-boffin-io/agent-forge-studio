@@ -136,5 +136,22 @@
     "volume": 0.12,
     "duck": true,
     "fadeSeconds": 2
+  },
+  "compose": {
+    "backend": "native",
+    "remotion": {
+      "dir": "",
+      "entry": "src/index.ts",
+      "composition": "SceneVideo",
+      "concurrency": 1
+    },
+    "hyperframes": {
+      "command": "",
+      "cwd": ""
+    }
+  },
+  "studio": {
+    "approveProposal": false,
+    "reviewBeforeCompose": false
   }
 }
