@@ -27,6 +27,7 @@ Key fields:
 - `voiceRate` / `voicePitch` / `voiceVolume` — edge-tts prosody (defaults `-4%`, `+0Hz`, `+0%`).
 - `music` — local background music: `{ "enabled": true, "dir": "music", "volume": 0.12, "duck": true, "fadeSeconds": 2 }`.
 - `wan2gp` — a local or remote **Wan2GP MCP server** for image / video / audio generation (see the section below).
+- `imageGen` / `videoGen` — image / video generation with a **provider's own model**, no Wan2GP needed (see "Image and video generation with provider models").
 - `youtube` — your Google OAuth **client id + secret** for the channel tools. You can either
   put them here or click through the UI's YouTube setup; keep the real secret out of git.
 - `facebook` / `instagram` — the Meta app **client id + secret** used by Facebook Pages and
@@ -191,8 +192,8 @@ header, which is what you need behind a reverse proxy; it is masked in the brows
 | `wan2gp_models` | list/search the server's models (`kind`: image / video / audio, `query`) so the agent picks a valid `model_type` |
 | `wan2gp_job_status` | check a job id from a timeout error (status/errors) without starting a new generation |
 | `wan2gp_cancel` | cancel a stuck job id so the server session is free again |
-| `image_generate` | text-to-image (optional `reference_images`) → `generated/image/…` |
-| `video_generate` | text-to-video, or image-to-video with `start_image` / `end_image` / `reference_images` / `audio`; `seconds`, `fps` → `generated/video/…` |
+| `image_generate` | text-to-image (optional `reference_images`) → `generated/image/…` — Wan2GP or a provider model |
+| `video_generate` | text-to-video, or image-to-video with `start_image` / `end_image` / `reference_images` / `audio`; `seconds`, `fps` → `generated/video/…` — Wan2GP or a provider model (provider: no `fps`/`audio`) |
 | `audio_generate` | speech / music / sound with a Wan2GP audio model (optional `audio` sample) → `generated/audio/…` |
 
 All generators take `prompt`, `model_type`, `negative_prompt`, `resolution` (`1280x720`), `seed`, `steps`, `out` and a `settings`
@@ -214,6 +215,58 @@ or hitting the wait timeout cancels the job on the server; if a job was left stu
 - Inputs are mapped to the WanGP settings `image_start`, `image_end`, `image_refs` and `audio_guide`. If a model needs something else, pass it through `settings`.
 - `seconds` becomes `video_length: "<n>s"` for video and `duration_seconds` for audio; use `settings` to override if a model differs.
 - Only the output files are used; Wan2GP's previews, queue and gallery stay on the server.
+
+## Image, video and audio generation with provider models (no Wan2GP)
+
+`image_generate`, `video_generate` and `audio_generate` can use the models of the providers you already configured — Gemini, OpenRouter, OpenAI or
+any OpenAI-compatible gateway — instead of a Wan2GP server. Nothing heavy runs in the studio; the provider renders and bills.
+
+**Settings → Image / video / audio generation (provider models)**, or in `config.json`:
+
+```json
+"providers": {
+  "gemini": { "type": "openai", "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai", "apiKeyEnv": "GEMINI_API_KEY" }
+},
+"imageGen": { "backend": "auto", "model": "gemini/gemini-3.1-flash-image-preview", "size": "1024x1024" },
+"videoGen": { "backend": "auto", "model": "gemini/gemini-omni-1.1-flash", "size": "1280x720", "timeoutMs": 1800000 },
+"audioGen": { "backend": "auto", "model": "openai/gpt-4o-mini-tts", "voice": "alloy", "format": "mp3" }
+```
+
+`model` is `<providerId>/<model>` — the provider id from your Providers list, then the exact model id from that provider's docs
+(model names change; the ones above are examples). **Check provider setup** shows which backend, provider and wire format a request
+would use, without calling the network.
+
+**Which backend runs.** `backend: "auto"` (default) keeps today's behaviour: Wan2GP when it is enabled, otherwise the provider model.
+`"provider"` always uses the provider model, `"wan2gp"` always Wan2GP. The agent can also pass `backend` per call. There is no
+silent fallback from one to the other: a failed Wan2GP job never turns into a paid provider call.
+
+**Wire formats** (detected from the provider's endpoint, or forced with `api`: `openai` | `gemini` | `openrouter`):
+
+| Format | Image | Video | Audio |
+| --- | --- | --- | --- |
+| `openai` (OpenAI, LiteLLM, your own gateway…) | `POST /images/generations`, reference images via `/images/edits` (multipart); size snapped to what `gpt-image-*` / `dall-e-*` accept | `POST /videos` → poll `/videos/{id}` → `/videos/{id}/content`; `start_image` as `input_reference`. OpenAI itself retired its Videos API on 2026-09-24: this is for OpenAI-compatible servers that implement it | `POST /audio/speech` (binary audio, optional `voice`/`response_format`; JSON url/b64 shapes also accepted) |
+| `gemini` (`generativelanguage.googleapis.com`) | `models/{model}:generateContent` with `responseModalities: ["IMAGE"]`, aspect ratio, reference images as `inlineData` | Gemini Omni via `POST /interactions` (synchronous, base64 mp4); `aspect_ratio` 16:9 / 9:16 from `size` or the global `videoAspect` | `models/{model}:generateContent` with `responseModalities: ["AUDIO"]` (optional `speechConfig` voice) |
+| `openrouter` (`openrouter.ai`) | `chat/completions` with `modalities: ["image","text"]`, falling back to `POST /images` for image-only models | `POST /videos` → poll `polling_url` → authenticated `unsigned_urls` download (signed `urls` as fallback); `aspect_ratio`, `duration`, `frame_images`, `input_references` | Model/provider dependent; OpenAI-compatible `/audio/speech` is attempted and errors are explicit (no silent fallback) |
+
+Anthropic providers and native Ollama endpoints have no image/video/audio generation API here and the tool says so. Veo's `predictLongRunning` API is not
+used: the Veo 3.x previews were shut down in the Gemini API on 2026-10-22 in favour of Gemini Omni Flash.
+
+**Arguments.** Same as the Wan2GP generators: `prompt`, `model_type` (here `<providerId>/<model>`), `resolution` (`WIDTHxHEIGHT`),
+`seconds`, `reference_images`, `start_image`, `end_image`, `out`. `negative_prompt` is appended to the prompt as "Avoid: …".
+`settings` is merged into the provider request (JSON body, `generationConfig` for Gemini image/audio, `response_format` for Gemini
+video) — use it for model-specific options. `seed`/`steps`/`fps` have no provider equivalent and are ignored; `audio` is a Wan2GP video input and audio-generation source audio (provider support varies). Audio also accepts `voice` and `format`. Results land in `generated/image/…` / `generated/video/…` / `generated/audio/…`.
+
+**Safety and cost.** The generators keep the `bash` permission category, so they **ask** before every run
+(`"permission": { "bash": { "image_generate": "allow" } }` to allow one). The API key goes only to the provider's own origin: a
+result URL on another host is fetched without it, must be public HTTPS, and every redirect hop is checked again (private,
+loopback and `.local` addresses are refused). Downloads are size-limited (`maxDownloadMB`). Aborting a turn or hitting `timeoutMs`
+cancels an OpenAI-compatible job at the provider and prints the job id; OpenRouter and Gemini have no cancel call, so the job may
+still finish and bill.
+
+**Limits.** Wire formats were written from the providers' published docs and tested against local fake servers (`npm test`), not
+against live accounts. Image-to-video inputs for Gemini Omni and OpenRouter (`frame_images`) follow the documented shapes as far
+as they are public; if a model wants something else, pass it through `settings`. Clip length and resolution are whatever the model
+allows.
 
 ## Video creation (Auto-Forge) — workers
 

@@ -132,6 +132,25 @@ function openSettings() {
   $('sWanModelVideo').value = (wd.video && wd.video.model_type) || '';
   $('sWanModelAudio').value = (wd.audio && wd.audio.model_type) || '';
   $('wanTestResult').textContent = '';
+  const ig = c.imageGen || {};
+  const vg = c.videoGen || {};
+  const ag = c.audioGen || {};
+  $('sImgBackend').value = ig.backend || 'auto';
+  $('sImgModel').value = ig.model || '';
+  $('sImgApi').value = ig.api || 'auto';
+  $('sImgSize').value = ig.size || '';
+  $('sVidBackend').value = vg.backend || 'auto';
+  $('sVidModel').value = vg.model || '';
+  $('sVidApi').value = vg.api || 'auto';
+  $('sVidSize').value = vg.size || '';
+  $('sVidSeconds').value = vg.seconds ? vg.seconds : '';
+  $('sVidTimeoutMin').value = vg.timeoutMs ? Math.round(vg.timeoutMs / 60000) : '';
+  $('sAudBackend').value = ag.backend || 'auto';
+  $('sAudModel').value = ag.model || '';
+  $('sAudApi').value = ag.api || 'auto';
+  $('sAudVoice').value = ag.voice || '';
+  $('sAudFormat').value = ag.format || '';
+  $('mediaCheckResult').textContent = '';
   if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
 }
 
@@ -153,6 +172,54 @@ function wan2gpFromForm() {
     timeoutMs: minutes > 0 ? Math.round(minutes * 60000) : 1800000,
     defaults,
   };
+}
+
+/** Form values of the provider image/video/audio block as config patches (timeouts/other keys typed by hand in config.json are kept). */
+function mediaGenFromForm() {
+  const old = state.config || {};
+  const minutes = Number($('sVidTimeoutMin').value);
+  const seconds = Number($('sVidSeconds').value);
+  return {
+    imageGen: {
+      ...(old.imageGen || {}),
+      backend: $('sImgBackend').value,
+      model: $('sImgModel').value.trim(),
+      api: $('sImgApi').value,
+      size: $('sImgSize').value.trim(),
+    },
+    videoGen: {
+      ...(old.videoGen || {}),
+      backend: $('sVidBackend').value,
+      model: $('sVidModel').value.trim(),
+      api: $('sVidApi').value,
+      size: $('sVidSize').value.trim(),
+      seconds: seconds > 0 ? seconds : 0,
+      timeoutMs: minutes > 0 ? Math.round(minutes * 60000) : 1800000,
+    },
+    audioGen: {
+      ...(old.audioGen || {}),
+      backend: $('sAudBackend').value,
+      model: $('sAudModel').value.trim(),
+      api: $('sAudApi').value,
+      voice: $('sAudVoice').value.trim(),
+      format: $('sAudFormat').value.trim(),
+    },
+  };
+}
+
+async function checkMediagen() {
+  const out = $('mediaCheckResult');
+  out.textContent = 'checking…';
+  try {
+    const r = await api('/api/mediagen/check', { method: 'POST', body: JSON.stringify(mediaGenFromForm()) });
+    const line = (name, x) => {
+      if (x.backend === 'wan2gp') return `${name}: Wan2GP`;
+      if (x.backend === 'none') return `${name}: nothing configured`;
+      if (x.error) return `${name}: ✗ ${x.error}`;
+      return `${name}: ${x.provider}/${x.model} via ${x.api}${x.warning ? ' (⚠ ' + x.warning + ')' : ''}`;
+    };
+    out.textContent = line('image', r.image) + ' · ' + line('video', r.video) + ' · ' + line('audio', r.audio);
+  } catch (e) { out.textContent = '✗ ' + e.message; }
 }
 
 async function testWan2gp() {
@@ -231,6 +298,7 @@ async function saveSettings() {
     voicePitch: $('sVoicePitch').value.trim() || undefined,
     voiceVolume: $('sVoiceVolume').value.trim() || undefined,
     wan2gp: wan2gpFromForm(),
+    ...mediaGenFromForm(),
     music: {
       enabled: $('sMusicEnabled').value !== 'false',
       dir: $('sMusicDir').value.trim() || 'music',
@@ -1425,6 +1493,7 @@ $('settingsBtn').addEventListener('click', openSettings);
 if ($('settingsCancel')) $('settingsCancel').addEventListener('click', () => $('settingsDlg').close());
 if ($('settingsReset')) $('settingsReset').addEventListener('click', () => resetSettings().catch((e) => setStatus(e.message, 'err')));
 if ($('wanTest')) $('wanTest').addEventListener('click', () => testWan2gp());
+if ($('mediaCheck')) $('mediaCheck').addEventListener('click', () => checkMediagen());
 if ($('settingsSave')) $('settingsSave').addEventListener('click', () => saveSettings().catch((e) => setStatus(e.message, 'err')));
 $('refreshModels').addEventListener('click', loadModels);
 $('workDir').addEventListener('click', changeDir);

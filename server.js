@@ -13,6 +13,7 @@ const cfg = require('./lib/config');
 const llm = require('./lib/llm');
 const mcp = require('./lib/mcp');
 const wan2gp = require('./lib/wan2gp');
+const mediagen = require('./lib/mediagen');
 const lsp = require('./lib/lsp');
 const snapshot = require('./lib/snapshot');
 const skills = require('./lib/skills');
@@ -332,6 +333,14 @@ async function handleApi(req, res, url) {
     const w = { ...old, ...((body && body.wan2gp) || {}), enabled: true };
     if (typeof w.token === 'string' && w.token.startsWith('••••')) w.token = old.token || '';
     return sendJson(res, 200, await wan2gp.status({ ...c, wan2gp: w }));
+  }
+  // Settings → provider image/video/audio generation "Check": which backend/provider/wire format a request would use (form values, no network call, no cost)
+  if (pathname === '/api/mediagen/check' && method === 'POST') {
+    const body = await readBody(req);
+    const c = cfg.loadConfig();
+    const next = { ...c };
+    for (const k of ['imageGen', 'videoGen', 'audioGen']) if (body && body[k] && typeof body[k] === 'object') next[k] = { ...(c[k] || {}), ...body[k] };
+    return sendJson(res, 200, mediagen.describe(next));
   }
   if (pathname === '/api/mcp/reload' && method === 'POST') return sendJson(res, 200, { servers: await mcp.reload(cfg.loadConfig()) });
 

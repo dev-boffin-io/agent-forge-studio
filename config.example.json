@@ -16,6 +16,16 @@
       "apiKeyEnv": "OPENAI_API_KEY",
       "contextWindow": 128000
     },
+    "gemini": {
+      "type": "openai",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "apiKeyEnv": "GEMINI_API_KEY"
+    },
+    "openrouter": {
+      "type": "openai",
+      "endpoint": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY"
+    },
     "anthropic": {
       "type": "anthropic",
       "apiKeyEnv": "ANTHROPIC_API_KEY",
@@ -41,6 +51,20 @@
     "captions": "http://127.0.0.1:8103",
     "graphics": "http://127.0.0.1:8104",
     "blender": "http://127.0.0.1:8105"
+  },
+  "imageGen": {
+    "backend": "auto",
+    "model": "",
+    "api": "auto",
+    "size": ""
+  },
+  "videoGen": {
+    "backend": "auto",
+    "model": "",
+    "api": "auto",
+    "size": "",
+    "seconds": 0,
+    "timeoutMs": 1800000
   },
   "wan2gp": {
     "url": "http://127.0.0.1:8000/mcp",
