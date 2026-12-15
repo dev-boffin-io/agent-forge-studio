@@ -137,19 +137,29 @@ function openSettings() {
   const ag = c.audioGen || {};
   $('sImgBackend').value = ig.backend || 'auto';
   $('sImgModel').value = ig.model || '';
+  $('sImgCustom').checked = ig.custom === true;
+  $('sImgEndpoint').value = ig.endpoint || '';
+  $('sImgKey').value = ig.apiKey || '';
   $('sImgApi').value = ig.api || 'auto';
   $('sImgSize').value = ig.size || '';
   $('sVidBackend').value = vg.backend || 'auto';
   $('sVidModel').value = vg.model || '';
+  $('sVidCustom').checked = vg.custom === true;
+  $('sVidEndpoint').value = vg.endpoint || '';
+  $('sVidKey').value = vg.apiKey || '';
   $('sVidApi').value = vg.api || 'auto';
   $('sVidSize').value = vg.size || '';
   $('sVidSeconds').value = vg.seconds ? vg.seconds : '';
   $('sVidTimeoutMin').value = vg.timeoutMs ? Math.round(vg.timeoutMs / 60000) : '';
   $('sAudBackend').value = ag.backend || 'auto';
   $('sAudModel').value = ag.model || '';
+  $('sAudCustom').checked = ag.custom === true;
+  $('sAudEndpoint').value = ag.endpoint || '';
+  $('sAudKey').value = ag.apiKey || '';
   $('sAudApi').value = ag.api || 'auto';
   $('sAudVoice').value = ag.voice || '';
   $('sAudFormat').value = ag.format || '';
+  syncMediaCustom();
   $('mediaCheckResult').textContent = '';
   if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
 }
@@ -174,6 +184,36 @@ function wan2gpFromForm() {
   };
 }
 
+/** Show the endpoint + API key fields of an image/video/audio kind only while its "separate provider" box is ticked. */
+function syncMediaCustom() {
+  for (const P of ['Img', 'Vid', 'Aud']) {
+    const on = $('s' + P + 'Custom').checked;
+    document.querySelectorAll('[data-custom="' + P + '"]').forEach((el) => { el.hidden = !on; });
+  }
+}
+for (const P of ['Img', 'Vid', 'Aud']) { const el = $('s' + P + 'Custom'); if (el) el.addEventListener('change', syncMediaCustom); }
+
+const MEDIA_KINDS = { Img: 'image', Vid: 'video', Aud: 'audio' };
+
+/** "Fetch models": fill the model field's suggestions from the separate provider's endpoint (a hint; any id can still be typed). */
+async function fetchMediaModels(P) {
+  const out = $('s' + P + 'FetchResult');
+  out.textContent = 'fetching…';
+  try {
+    const r = await api('/api/mediagen/models', { method: 'POST', body: JSON.stringify({
+      kind: MEDIA_KINDS[P], endpoint: $('s' + P + 'Endpoint').value.trim(), apiKey: $('s' + P + 'Key').value.trim(), api: $('s' + P + 'Api').value,
+    }) });
+    if (!r.ok) { out.textContent = '✗ ' + r.error; return; }
+    const dl = $('dl' + P + 'Models');
+    dl.innerHTML = '';
+    for (const id of r.models) { const o = document.createElement('option'); o.value = id; dl.appendChild(o); }
+    out.textContent = r.models.length
+      ? `${r.models.length} model(s)${r.filtered ? (r.declared ? '' : ' (name-filtered guess)') : ' (all models — the list carries no type)'} · tap the model field to pick`
+      : 'no models returned — type the model id yourself';
+  } catch (e) { out.textContent = '✗ ' + e.message; }
+}
+for (const P of Object.keys(MEDIA_KINDS)) { const b = $('s' + P + 'Fetch'); if (b) b.addEventListener('click', () => fetchMediaModels(P)); }
+
 /** Form values of the provider image/video/audio block as config patches (timeouts/other keys typed by hand in config.json are kept). */
 function mediaGenFromForm() {
   const old = state.config || {};
@@ -184,6 +224,9 @@ function mediaGenFromForm() {
       ...(old.imageGen || {}),
       backend: $('sImgBackend').value,
       model: $('sImgModel').value.trim(),
+      custom: $('sImgCustom').checked,
+      endpoint: $('sImgEndpoint').value.trim(),
+      apiKey: $('sImgKey').value.trim(),
       api: $('sImgApi').value,
       size: $('sImgSize').value.trim(),
     },
@@ -191,6 +234,9 @@ function mediaGenFromForm() {
       ...(old.videoGen || {}),
       backend: $('sVidBackend').value,
       model: $('sVidModel').value.trim(),
+      custom: $('sVidCustom').checked,
+      endpoint: $('sVidEndpoint').value.trim(),
+      apiKey: $('sVidKey').value.trim(),
       api: $('sVidApi').value,
       size: $('sVidSize').value.trim(),
       seconds: seconds > 0 ? seconds : 0,
@@ -200,6 +246,9 @@ function mediaGenFromForm() {
       ...(old.audioGen || {}),
       backend: $('sAudBackend').value,
       model: $('sAudModel').value.trim(),
+      custom: $('sAudCustom').checked,
+      endpoint: $('sAudEndpoint').value.trim(),
+      apiKey: $('sAudKey').value.trim(),
       api: $('sAudApi').value,
       voice: $('sAudVoice').value.trim(),
       format: $('sAudFormat').value.trim(),
@@ -216,6 +265,7 @@ async function checkMediagen() {
       if (x.backend === 'wan2gp') return `${name}: Wan2GP`;
       if (x.backend === 'none') return `${name}: nothing configured`;
       if (x.error) return `${name}: ✗ ${x.error}`;
+      if (x.separateProvider) return `${name}: ${x.model} @ ${x.endpoint} via ${x.api}${x.warning ? ' (⚠ no API key)' : ''}`;
       return `${name}: ${x.provider}/${x.model} via ${x.api}${x.warning ? ' (⚠ ' + x.warning + ')' : ''}`;
     };
     out.textContent = line('image', r.image) + ' · ' + line('video', r.video) + ' · ' + line('audio', r.audio);

@@ -453,3 +453,67 @@ test('mediagen audio: auto routes to Wan2GP when enabled and to provider when co
     assert.match(r.audio, /^generated\/audio\//);
   } finally { await f.close(); wan.close(); }
 });
+
+test('mediagen separate provider: own endpoint + key per kind, plain model id, no Providers-list entry needed', async () => {
+  const f = await fake();
+  try {
+    const sep = { providers: {}, imageGen: { backend: 'provider', custom: true, endpoint: `${f.origin}/v1`, apiKey: 'img-key', model: 'gpt-image-1', api: 'openai' },
+      videoGen: { backend: 'provider', model: 'oai/sora-test' }, audioGen: { backend: 'provider', custom: true, model: 'gpt-4o-mini-tts' } };
+    const r = await mg.generate(sep, 'image', { prompt: 'a fox' });
+    assert.equal(r.ok, true); assert.equal(r.provider, 'image-custom'); assert.equal(r.model, 'image-custom/gpt-image-1');
+    const c = f.last('POST', '/v1/images/generations');
+    assert.equal(c.auth, 'Bearer img-key'); assert.equal(c.json.model, 'gpt-image-1');
+    // a model id that itself contains a slash is NOT split into provider/model in separate-provider mode
+    const d = mg.describe({ providers: {}, imageGen: { backend: 'provider', custom: true, endpoint: 'https://openrouter.ai/api/v1', apiKey: 'k', model: 'google/gemini-2.5-flash-image' } });
+    assert.equal(d.image.separateProvider, true); assert.equal(d.image.model, 'google/gemini-2.5-flash-image'); assert.equal(d.image.api, 'openrouter'); assert.equal(d.image.hasApiKey, true);
+    // ticked but no endpoint -> clear error; audio with custom and no endpoint
+    assert.match(mg.describe(sep).audio.error, /no endpoint/);
+    // video (custom off) still goes through the Providers list (here: none configured -> default provider)
+    assert.ok(mg.describe(sep).video.error);
+  } finally { await f.close(); }
+});
+
+test('mediagen separate provider: config save keeps the secret when the browser sends the mask back, and maskConfig hides it', () => {
+  const { saveConfig, loadConfig } = ctx.cfg;
+  const llm = require('../lib/llm');
+  saveConfig({ imageGen: { custom: true, endpoint: ' https://api.example.com/v1/ ', apiKey: ' secret-key-1234 ', model: 'm' } });
+  let c = loadConfig();
+  assert.equal(c.imageGen.custom, true); assert.equal(c.imageGen.endpoint, 'https://api.example.com/v1'); assert.equal(c.imageGen.apiKey, 'secret-key-1234');
+  assert.equal(llm.maskConfig(c).imageGen.apiKey, '••••1234');
+  saveConfig({ imageGen: { ...llm.maskConfig(c).imageGen } });   // mask sent back unchanged
+  assert.equal(loadConfig().imageGen.apiKey, 'secret-key-1234');
+  saveConfig({ imageGen: { custom: false, endpoint: 'not-a-url', apiKey: '' } });
+  c = loadConfig();
+  assert.equal(c.imageGen.custom, false); assert.ok(!c.imageGen.endpoint); assert.ok(!c.imageGen.apiKey);
+});
+
+test('mediagen listModels: OpenAI-compatible (name-filtered, falls back to all), Gemini and OpenRouter shapes, key sent', async () => {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push({ url: req.url, auth: req.headers.authorization, gkey: req.headers['x-goog-api-key'] });
+    const send = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url.startsWith('/oai/v1/models')) return send({ data: [{ id: 'gpt-4o' }, { id: 'gpt-image-1' }, { id: 'dall-e-3' }, { id: 'tts-1' }] });
+    if (req.url.startsWith('/plain/v1/models')) return send({ data: [{ id: 'llama3' }, { id: 'qwen' }] });
+    if (req.url.startsWith('/gem/v1beta/models')) return send({ models: [{ name: 'models/gemini-2.5-pro' }, { name: 'models/gemini-3.1-flash-image-preview' }, { name: 'models/veo-3.0-generate' }] });
+    if (req.url.startsWith('/or/api/v1/models')) return send({ data: [{ id: 'a/text', architecture: { output_modalities: ['text'] } }, { id: 'b/img', architecture: { output_modalities: ['text', 'image'] } }] });
+    res.writeHead(404); res.end('{}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const o = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const a = await mg.listModels('image', { endpoint: `${o}/oai/v1`, apiKey: 'k1', api: 'openai' });
+    assert.deepEqual(a.models, ['dall-e-3', 'gpt-image-1']); assert.equal(a.filtered, true); assert.equal(a.declared, false);
+    assert.equal(seen[0].auth, 'Bearer k1');
+    const t = await mg.listModels('audio', { endpoint: `${o}/oai/v1`, apiKey: 'k1', api: 'openai' });
+    assert.deepEqual(t.models, ['tts-1']);
+    const p = await mg.listModels('video', { endpoint: `${o}/plain/v1`, api: 'openai' });
+    assert.deepEqual(p.models, ['llama3', 'qwen']); assert.equal(p.filtered, false);   // nothing matched -> all, flagged unfiltered
+    const g = await mg.listModels('video', { endpoint: `${o}/gem/v1beta`, apiKey: 'gk', api: 'gemini' });
+    assert.deepEqual(g.models, ['veo-3.0-generate']);
+    assert.equal(seen.find((x) => x.url.startsWith('/gem')).gkey, 'gk');
+    const r = await mg.listModels('image', { endpoint: `${o}/or/api/v1`, api: 'openrouter' });
+    assert.deepEqual(r.models, ['b/img']); assert.equal(r.declared, true);
+    await assert.rejects(() => mg.listModels('image', { endpoint: '' }), /endpoint/);
+    await assert.rejects(() => mg.listModels('text', { endpoint: o }), /unknown media kind/);
+  } finally { srv.close(); }
+});

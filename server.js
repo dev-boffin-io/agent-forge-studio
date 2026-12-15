@@ -339,8 +339,22 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     const c = cfg.loadConfig();
     const next = { ...c };
-    for (const k of ['imageGen', 'videoGen', 'audioGen']) if (body && body[k] && typeof body[k] === 'object') next[k] = { ...(c[k] || {}), ...body[k] };
+    for (const k of ['imageGen', 'videoGen', 'audioGen']) {
+      if (!(body && body[k] && typeof body[k] === 'object')) continue;
+      next[k] = { ...(c[k] || {}), ...body[k] };
+      if (typeof next[k].apiKey === 'string' && next[k].apiKey.startsWith('••••')) next[k].apiKey = (c[k] && c[k].apiKey) || '';   // the browser only holds the mask
+    }
     return sendJson(res, 200, mediagen.describe(next));
+  }
+  // Settings → separate provider "Fetch models": model ids of that endpoint (form values; the key may arrive masked)
+  if (pathname === '/api/mediagen/models' && method === 'POST') {
+    const body = (await readBody(req)) || {};
+    const kind = String(body.kind || '');
+    if (!mediagen.KINDS.includes(kind)) return sendJson(res, 400, { error: 'kind must be image, video or audio' });
+    const saved = (cfg.loadConfig()[kind + 'Gen']) || {};
+    const key = typeof body.apiKey === 'string' && !body.apiKey.startsWith('••••') ? body.apiKey : (saved.apiKey || '');
+    try { return sendJson(res, 200, await mediagen.listModels(kind, { endpoint: body.endpoint, apiKey: key, api: body.api })); }
+    catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
   }
   if (pathname === '/api/mcp/reload' && method === 'POST') return sendJson(res, 200, { servers: await mcp.reload(cfg.loadConfig()) });
 

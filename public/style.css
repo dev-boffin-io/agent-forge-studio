@@ -226,6 +226,9 @@ select { min-width: 200px; }
 .settings-grid input, .settings-grid select, .settings-block textarea { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font: 13px/1.4 var(--ui); }
 .settings-block textarea { font-family: var(--mono); font-size: 12px; resize: vertical; }
 .settings-grid span, .settings-block span { color: var(--muted); font-size: 12px; }
+.settings-grid label[hidden], .settings-grid [data-custom][hidden] { display: none; }
+.settings-grid label.chk { flex-direction: row; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.settings-grid label.chk input { width: auto; flex: none; }
 .spacer { flex: 1; }
 .srow { display: flex; gap: 8px; padding: 3px 0; font-size: 12.5px; align-items: baseline; }
 .srow .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
