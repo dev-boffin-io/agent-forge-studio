@@ -413,13 +413,36 @@ with `{idea, videoType?, backend?}`); the live board opens at `/storyboard.html?
 | research | `topic_discover` | `research.md` |
 | proposal | title, **video type**, aspect, hook, outline (optional approval: `studio.approveProposal`) | `proposal.json` |
 | script | `yt-script` + the video type's skill (dialogue lines for `cartoon-dialogue`) | `script.md` |
-| scene_plan | JSON scenes: `footage` / `cartoon` / `explainer` / `code` / `text` (one repair retry, then a sentence-per-scene fallback) | `scene_plan.json` |
-| assets | per scene: voice (`tts_synth`, or `tts_dialogue` for cartoons) → **exact duration from ffprobe** → picture (`scene_render` cartoon, `layer_render` explainer/code/text, stock clip for footage). A failed scene is marked and skipped | `assets.json`, `voice.mp3`, `sNN.mp4` |
+| scene_plan | JSON scenes: `footage` / `cartoon` / `explainer` / `code` / `text` / `illustrated` (one repair retry, then a sentence-per-scene fallback) | `scene_plan.json` |
+| assets | per scene: voice (`tts_synth`, or `tts_dialogue` for cartoons) → **exact duration from ffprobe** → picture (`scene_render` cartoon, `layer_render` explainer/code/text, `image_generate` → `story_render` illustrated, stock clip for footage). A failed scene is marked and skipped | `assets.json`, `voice.mp3`, `sNN.mp4` |
 | edit | cut list + ffprobe check of every clip (optional pause: `studio.reviewBeforeCompose`) | `edit.json` |
 | compose | backend render, then **ffprobe audio/video check** (audio present, aspect, duration, A/V drift, silence) — a failing check fails the step | `final.mp4`, `check.json` |
 
-Video types (`lib/pipeline-defs.js`, each has a skill): `animated-explainer`, `cinematic`, `documentary-montage`, `cartoon-dialogue`, `code-explainer`.
-Skills added: `vid-research`, `vid-proposal`, `vid-scene-plan`, `vid-animated-explainer`, `vid-cinematic`, `vid-documentary-montage`, `vid-cartoon-dialogue`, `vid-code-explainer`.
+Video types (`lib/pipeline-defs.js`, each has a skill): `animated-explainer`, `cinematic`, `documentary-montage`, `cartoon-dialogue`, `code-explainer`, `story-explainer`.
+Skills added: `vid-research`, `vid-proposal`, `vid-scene-plan`, `vid-animated-explainer`, `vid-cinematic`, `vid-documentary-montage`, `vid-cartoon-dialogue`, `vid-code-explainer`, `vid-story-explainer`.
+
+### Two paths, chosen by the video type
+
+| path | video types | how the pictures are made | needs |
+|---|---|---|---|
+| **flat / diagram** | `cartoon-dialogue`, `animated-explainer`, `code-explainer`, `cinematic`, `documentary-montage` | `scene_render` (vector characters), `layer_render` (animated text), stock footage | the graphics + render workers, no image model |
+| **illustrated story** | `story-explainer` (scene kind `illustrated`) | `image_generate` makes ONE picture per scene, `story_render` moves it on the CPU | an image model (a provider in Settings, or Wan2GP) for 8-15 pictures; everything else is ffmpeg |
+
+`story-explainer` is for a concept told as a short story with painted characters (e.g. Sodium and Chlorine becoming salt). Ask for it by
+name, or say "story / love story / গল্প". The plan carries one `style` line and a `characters` map (id → fixed one-line look); both are pasted
+into every picture prompt so the same people look the same in every scene. Scene `visual`: `{prompt, characters, motion, particles, bloom, flicker, labels}`.
+
+**`story_render`** (`lib/story-render.js`, one ffmpeg run, no GPU): Ken Burns move (`zoomIn zoomOut panLeft panRight panUp panDown drift`),
+particle layer (`rain snow dust fireflies embers`), bloom + flicker for fire and lamps, vignette, labels and word captions (libass, so Bengali /
+Hindi shape correctly; install `fonts-noto-core`), fade in/out. It works on its own too: `story_render {image, duration, motion, particles, labels}`.
+
+**Word captions** are burned for the whole video at compose time (`render_video` `overlayAss`), timed from the scene durations:
+`studio.captions` = `"auto"` (illustrated / cartoon / footage scenes; the other kinds already show their own text), `true` (every scene) or `false`.
+
+Studio settings (`config.json` → `studio`): `captions`, `consistency` (`"prompt"`, or `"reference"` = the first picture is sent to the image model as a
+reference for the later ones), `imageResolution` (optional `WIDTHxHEIGHT`), `imageRetries` (default 1). If the image model fails twice in a row the
+remaining illustrated scenes become text cards and the board says why. `sceneMaxSeconds` (default 20): `scene_render` refuses a longer single scene,
+because one scene is one beat of the script. `storyResolution` (default 720) is the short side of `story_render` clips.
 
 Compose backends (`"compose": {"backend": ...}`), an unusable choice falls back to `native` with a warning:
 

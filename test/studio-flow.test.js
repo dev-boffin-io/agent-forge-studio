@@ -21,7 +21,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'studio-'));
 test('studio steps are the requested seven, in order', () => {
   assert.deepEqual(STEPS.map((s) => s.id), ['research', 'proposal', 'script', 'scene_plan', 'assets', 'edit', 'compose']);
   assert.equal(TOTAL, 7);
-  assert.deepEqual(Object.keys(defs.VIDEO_TYPES).sort(), ['animated-explainer', 'cartoon-dialogue', 'cinematic', 'code-explainer', 'documentary-montage']);
+  assert.deepEqual(Object.keys(defs.VIDEO_TYPES).sort(), ['animated-explainer', 'cartoon-dialogue', 'cinematic', 'code-explainer', 'documentary-montage', 'story-explainer']);
 });
 test('guessVideoType', () => {
   assert.equal(defs.guessVideoType('Overtime vs Salary'), 'cartoon-dialogue');
