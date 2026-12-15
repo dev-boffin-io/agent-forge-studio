@@ -71,6 +71,8 @@ class Cut(BaseModel):
     file: str
     start: float = 0.0
     dur: float
+    fit: str | None = None          # cover (default) | contain
+    motion: str | None = None       # auto (default) | none | zoomIn | zoomOut | panLeft | panRight (stills only)
 
 
 class PlanReq(BaseModel):

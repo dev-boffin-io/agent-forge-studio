@@ -35,6 +35,60 @@ SEGMENT_SECONDS = float(os.environ.get("YT_RENDER_SEGMENT", "6"))   # b-roll cut
 MIN_SEGMENT = 1.5
 PRESET = os.environ.get("YT_RENDER_PRESET", "veryfast")
 CRF = os.environ.get("YT_RENDER_CRF", "23")
+
+# Still pictures (png/jpg/webp...) get a slow Ken Burns move by default; a bare still looks frozen.
+# YT_STILL_MOTION=off turns the default off (a cut can still ask for a move with "motion").
+STILL_MOTION = os.environ.get("YT_STILL_MOTION", "auto").strip().lower()
+STILL_ZOOM = float(os.environ.get("YT_STILL_ZOOM", "1.18"))          # end zoom of a move (1.0 = none)
+STILL_SUPERSAMPLE = float(os.environ.get("YT_STILL_SUPERSAMPLE", "1.5"))  # zoompan source scale (less jitter)
+_STILL_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+MOTIONS = ("zoomIn", "panRight", "zoomOut", "panLeft")
+MOTION_NAMES = set(MOTIONS) | {"auto", "none"}
+
+
+def _is_still(path) -> bool:
+    return Path(str(path or "")).suffix.lower() in _STILL_EXT
+
+
+def _apply_motion(cuts: list[dict]) -> None:
+    """Give every cut its final `motion`: stills cycle through MOTIONS (or keep the one asked for);
+    video clips and fit=contain cuts never move. Idempotent."""
+    n = 0
+    for cut in cuts:
+        asked = str(cut.get("motion") or "auto")
+        if not _is_still(cut.get("file")) or cut.get("fit") == "contain":
+            cut["motion"] = "none"
+            continue
+        if asked == "auto":
+            if STILL_MOTION in ("off", "0", "false", "no", "none"):
+                cut["motion"] = "none"
+                continue
+            asked = MOTIONS[n % len(MOTIONS)]
+            n += 1
+        cut["motion"] = asked if asked in MOTION_NAMES else "none"
+
+
+def _even(v: float) -> int:
+    return max(2, int(round(v / 2.0)) * 2)
+
+
+def _motion_filter(motion: str, frames: int, w: int, h: int) -> str:
+    """zoompan chain: the still is cover-cropped to a slightly larger canvas, then moved over `frames`."""
+    n = max(2, int(frames))
+    bw, bh = _even(w * STILL_SUPERSAMPLE), _even(h * STILL_SUPERSAMPLE)
+    z = max(1.02, STILL_ZOOM)
+    cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    if motion == "zoomOut":
+        zx, x, y = f"{z:.4f}-{z - 1:.4f}*on/{n}", cx, cy
+    elif motion == "panRight":
+        zx, x, y = f"{z:.4f}", f"(iw-iw/zoom)*on/{n}", cy
+    elif motion == "panLeft":
+        zx, x, y = f"{z:.4f}", f"(iw-iw/zoom)*(1-on/{n})", cy
+    else:  # zoomIn
+        zx, x, y = f"1+{z - 1:.4f}*on/{n}", cx, cy
+    return (f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},setsar=1,"
+            f"zoompan=z='{zx}':x='{x}':y='{y}':d=1:s={w}x{h}:fps={FPS},"
+            f"setsar=1,format=yuv420p")
 CACHE_MB = int(os.environ.get("YT_RENDER_CACHE_MB", "2048"))   # encoded-segment cache budget
 MIN_CUT = 0.2                                                  # shortest cut a timeline may contain (s)
 
@@ -351,6 +405,14 @@ def _encode_segment(cut: dict, w: int, h: int, out: Path, cancel=None) -> None:
     frames = cut.get("frames") or max(1, round(cut["dur"] * FPS))
     # tpad clones the last frame if a source still runs dry, so the cut always reaches `frames`.
     cmd = ["ffmpeg", "-y", "-v", "error"]
+    motion = cut.get("motion") or "none"
+    if motion != "none" and _is_still(cut["file"]) and cut.get("fit") != "contain":
+        # a picture with a camera move: loop the single frame and let zoompan walk over it
+        cmd += ["-loop", "1", "-framerate", str(FPS), "-i", cut["file"], "-frames:v", str(frames), "-an",
+                "-vf", _motion_filter(motion, frames, w, h)]
+        cmd += ["-c:v", "libx264", "-preset", PRESET, "-crf", CRF, "-pix_fmt", "yuv420p", str(out)]
+        _run(cmd, f"encoding {Path(cut['file']).name} ({motion})", timeout=900, cancel=cancel)
+        return
     if cut["loop"]:
         cmd += ["-stream_loop", "-1"]
     cmd += ["-ss", f"{cut['start']:.3f}", "-i", cut["file"], "-frames:v", str(frames), "-an"]
@@ -424,7 +486,8 @@ def segment_key(cut: dict, w: int, h: int) -> str:
     st = f.stat()
     blob = json.dumps([str(f.resolve()), st.st_mtime_ns, st.st_size, round(float(cut["start"]), 3),
                        int(cut["frames"]), bool(cut["loop"]), cut.get("fit") or "cover",
-                       w, h, FPS, PRESET, CRF, "seg-v2"])
+                       cut.get("motion") or "none", STILL_ZOOM, STILL_SUPERSAMPLE,
+                       w, h, FPS, PRESET, CRF, "seg-v3"])
     return hashlib.sha1(blob.encode()).hexdigest()[:24]
 
 
@@ -735,7 +798,7 @@ def _leftout_warnings(skipped: list[str], missing: list[str]) -> list[str]:
 def _public_cut(i: int, cut: dict, src: dict[str, float]) -> dict:
     return {"id": i, "file": cut["file"], "start": round(float(cut["start"]), 3),
             "dur": round(float(cut["dur"]), 3), "loop": bool(cut["loop"]),
-            "fit": cut.get("fit") or "cover",
+            "fit": cut.get("fit") or "cover", "motion": cut.get("motion") or "none",
             "frames": cut.get("frames"), "srcDuration": round(src.get(cut["file"], 0.0), 3)}
 
 
@@ -749,6 +812,7 @@ def plan(shots: list[dict], audio: str | None, seg: float = SEGMENT_SECONDS) -> 
     total = _check_audio(audio)
     cuts = plan_segments(clips, total, seg)
     _assign_frames(cuts, total)
+    _apply_motion(cuts)
     src = {c["file"]: float(c["duration"] or 0) for c in clips}
     return {"cuts": [_public_cut(i, c, src) for i, c in enumerate(cuts)],
             "total": round(total, 3) if total else None, "fps": FPS,
@@ -798,9 +862,13 @@ def normalize_cuts(raw: list[dict], total: float | None) -> tuple[list[dict], li
         if fit not in ("cover", "contain"):
             warnings.append(f"cut {n + 1}: unknown fit '{fit}', using cover")
             fit = "cover"
+        motion = str(c.get("motion") or "auto")
+        if motion not in MOTION_NAMES:
+            warnings.append(f"cut {n + 1}: unknown motion '{motion}', using auto")
+            motion = "auto"
         cuts.append({"file": f, "start": round(start, 3), "dur": dur,
                      "loop": (not real) or (start + dur > real + 0.05),
-                     "fit": fit, "frames": max(1, round(dur * FPS))})
+                     "fit": fit, "motion": motion, "frames": max(1, round(dur * FPS))})
     if not cuts:
         raise RenderError("the timeline has no playable cuts", 400)
     if total:
@@ -1581,6 +1649,7 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
         total = _check_audio(audio)
         cuts = plan_segments(clips, total)
         _assign_frames(cuts, total)
+    _apply_motion(cuts)
     check()
 
     music_file = None
@@ -1733,5 +1802,7 @@ def render(shots: list[dict], audio: str | None, out: str | Path,
         "skipped": skipped, "missing": missing, "warnings": warnings,
         "music": str(music_file) if used_music else None,
         "musicDucked": used_duck, "textAnimation": bool(overlay_done),
+        "movingCuts": sum(1 for c in cuts if (c.get("motion") or "none") != "none"),
+        "stillCuts": sum(1 for c in cuts if _is_still(c.get("file"))),
         "originalAudioMuted": True, "stub": False,
     }

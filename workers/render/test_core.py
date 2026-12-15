@@ -603,6 +603,47 @@ class OverlayTests(unittest.TestCase):
 import time
 
 
+
+class StillMotionTests(unittest.TestCase):
+    def test_apply_motion_cycles_stills_and_leaves_video_alone(self):
+        cuts = [{"file": "a.png"}, {"file": "b.jpg"}, {"file": "c.mp4"}, {"file": "d.webp", "motion": "none"},
+                {"file": "e.png", "fit": "contain"}, {"file": "f.png", "motion": "panLeft"}, {"file": "g.png"}]
+        core._apply_motion(cuts)
+        self.assertEqual([c["motion"] for c in cuts],
+                         ["zoomIn", "panRight", "none", "none", "none", "panLeft", "zoomOut"])
+
+    def test_unknown_motion_falls_back_to_none(self):
+        cuts = [{"file": "a.png", "motion": "spin"}]
+        core._apply_motion(cuts)
+        self.assertEqual(cuts[0]["motion"], "none")
+
+    def test_motion_is_part_of_the_cache_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.png"
+            f.write_bytes(b"x")
+            base = {"file": str(f), "start": 0, "frames": 30, "loop": True}
+            self.assertNotEqual(core.segment_key(dict(base, motion="none"), 540, 960),
+                                core.segment_key(dict(base, motion="zoomIn"), 540, 960))
+
+    @unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
+    def test_a_still_cut_really_moves(self):
+        try:
+            from PIL import Image, ImageChops
+        except Exception:
+            self.skipTest("needs Pillow (PIL)")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            ff("-f", "lavfi", "-i", "testsrc2=s=800x800:d=1", "-frames:v", "1", str(d / "a.png"))
+            ff("-f", "lavfi", "-i", "sine=f=300:d=3", "-c:a", "libmp3lame", str(d / "v.mp3"))
+            r = core.render([], str(d / "v.mp3"), d / "o.mp4", aspect="1:1", short_side=360,
+                            cuts=[{"file": str(d / "a.png"), "start": 0, "dur": 3}])
+            self.assertEqual(r["movingCuts"], 1)
+            ff("-ss", "0.1", "-i", str(d / "o.mp4"), "-frames:v", "1", str(d / "f0.png"))
+            ff("-ss", "2.8", "-i", str(d / "o.mp4"), "-frames:v", "1", str(d / "f1.png"))
+            diff = ImageChops.difference(Image.open(d / "f0.png").convert("L"), Image.open(d / "f1.png").convert("L"))
+            self.assertGreater(sum(diff.histogram()[10:]), 500)
+
+
 if __name__ == "__main__":
     unittest.main()
 
