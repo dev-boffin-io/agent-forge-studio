@@ -1,6 +1,6 @@
 ---
 name: yt-blender
-description: Make real 3D / cinematic / VFX shots with Blender (blender_render). Use when a story or video needs 3D depth, lighting, reflections, a moving camera or a transparent 3D element; use scene_render for flat 2D story art.
+description: Make real 3D / cinematic / VFX shots with Blender (blender_shot presets, blender_render, video_pipeline). Use when a story or video needs 3D depth, lighting, reflections, a moving camera or a transparent 3D element; use scene_render for flat 2D story art.
 ---
 # yt-blender
 Render 3D shots with the local Blender worker. It uses the GPU when Blender finds one and falls back to a tuned CPU render.
@@ -10,6 +10,20 @@ Render 3D shots with the local Blender worker. It uses the GPU when Blender find
    `workers/blender` (port 8105); do not fall back silently.
 2. Read `devices.gpu`. GPU: 1080p, `balanced`, a few seconds per shot is fine. CPU only (always on Android/Termux): use
    `quality: "draft"`, 1280x720, shots of 2–5 seconds, `fps: 24`, and set `budgetMinutes`.
+
+## Easiest first
+- **A whole video:** `video_pipeline` {scenes:[{narration, preset}], title, lang}. It voices each scene, renders a shot exactly as long
+  as its voice, adds captions and renders the final mp4. If it fails it says which step and what to change; call it again with the
+  SAME scenes and the finished ones are reused.
+- **One shot:** `blender_shot` {preset, color, duration}. Presets: `orb-reveal`, `turntable` (shape or .glb), `title-3d` (Latin text),
+  `pillars-flythrough`, `floating-shapes`, `spotlight-stage`; `preset:"list"` explains them. Pass `audio` and the shot is as long as
+  the voiceover.
+- Write a full `scene` / `script` for `blender_render` only when no preset fits.
+- The worker renders one tiny preview frame first. If it says the frame is empty or the script fails, read the `Fix:` line, change
+  that one thing and call again. Do not retry the same call: after 3 failures in a row the tool family is paused for a minute, so tell
+  the person what failed instead.
+- On a CPU-only machine the worker lowers resolution, clip length and time on its own (see `warnings` / `autoLimits`); a clip shorter
+  than the voice is looped by `render_video`.
 
 ## Pick the tool
 - Flat illustrated story scenes, quick explainer art → `scene_render` (seconds, no Blender).
@@ -22,7 +36,7 @@ Render 3D shots with the local Blender worker. It uses the GPU when Blender find
    - slow reveal: `camera.animate` from a wide `location` to a close one with the same `lookAt`;
    - turntable: `camera.orbit` {center, radius, height, startDeg, endDeg};
    - depth of field: `camera.dof` {fstop 1.8–4, focusObject}.
-3. Preview before the full render: `format: "png"` (one `frame`) or `quality: "draft"` with `frameStep: 2`.
+3. The worker previews one frame by itself (`preview`, default on). For a look at a specific moment use `format: "png"` with `frame`, or `quality: "draft"` with `frameStep: 2`.
 4. Long clips: `blender_start`, then `blender_status` until `succeeded` (it shows frame x/y and minutes left). `cancel: true` stops it.
 5. Put the mp4 into `render_video` as the shot clip. For logos or 3D elements over footage use `transparent: true` with
    `format: "webm"` (or `mov`) and merge with `layer_merge`. Add Bengali or any text with `layer_render`, never inside the 3D scene.

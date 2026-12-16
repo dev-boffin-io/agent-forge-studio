@@ -61,10 +61,20 @@ class BlenderReq(BaseModel):
     look: str | None = None              # "cinematic" (default: AgX/Filmic) or "standard"
     saveBlend: bool | None = None        # keep the generated .blend beside the output (default true)
     keepFrames: bool | None = None       # keep the PNG frames in <out>-frames/
+    preview: bool | None = None          # render one tiny frame first and refuse an empty one (default on; YT_BLENDER_PREVIEW=0 turns it off)
+    autoLimit: bool | None = None        # CPU-only machines: cap resolution / clip length, add a time budget (default on; YT_BLENDER_AUTOLIMIT=0)
+
+
+def _request(req: BlenderReq) -> dict:
+    """The core request plus the API-level safeguards (kept out of core.run so direct callers stay explicit)."""
+    d = req.model_dump(exclude_none=True)
+    d.setdefault("preview", core._flag("YT_BLENDER_PREVIEW"))
+    d.setdefault("autoLimit", core._flag("YT_BLENDER_AUTOLIMIT"))
+    return d
 
 
 def _job(req: BlenderReq, update) -> dict:
-    return core.run(req.model_dump(exclude_none=True), update)
+    return core.run(_request(req), update)
 
 
 @app.get("/health")
@@ -78,7 +88,7 @@ def health(probe: int = 0) -> dict:
 def start_blender(req: BlenderReq) -> dict:
     # fail fast on a bad request instead of inside the background job
     try:
-        core.normalize(req.model_dump(exclude_none=True))
+        core.normalize(_request(req))
     except jobs.JobError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
     return _JOBS.start(lambda update: _job(req, update), "blender")

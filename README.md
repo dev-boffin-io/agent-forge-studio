@@ -25,7 +25,6 @@ Key fields:
 - `terminal` — set `false` to hide/disable the user terminal (default `true`). Toggle it in **Settings → Show terminal panel**.
 - `pexelsApiKey` / `pixabayApiKey` — optional stock-footage API keys. Keyless public Pexels/Pixabay search and Wikimedia Commons work without them; paste keys in **Settings → Video & stock footage** or set `PEXELS_API_KEY` / `PIXABAY_API_KEY`.
 - `voiceRate` / `voicePitch` / `voiceVolume` — edge-tts prosody (defaults `-4%`, `+0Hz`, `+0%`).
-- `ttsEngine` — voice engine: `auto` (default; Kokoro offline for en/es/fr/hi/it/ja/pt/zh when installed, edge-tts for everything else, each falling back to the other), `kokoro` (offline only) or `edge`. See **Offline voice (Kokoro)** below.
 - `music` — local background music: `{ "enabled": true, "dir": "music", "volume": 0.12, "duck": true, "fadeSeconds": 2 }`.
 - `wan2gp` — a local or remote **Wan2GP MCP server** for image / video / audio generation (see the section below).
 - `imageGen` / `videoGen` — image / video generation with a **provider's own model**, no Wan2GP needed (see "Image and video generation with provider models").
@@ -329,24 +328,6 @@ See `workers/README.md` for the worker overview, tests and external-tool require
 - **Reliability knobs** (worker env): `YT_RENDER_JOBS` (renders at once, default 1 — extra requests
   queue instead of fighting for RAM), `YT_RENDER_SEGMENT` (b-roll cut length, default 6 s),
   `YT_TTS_PARALLEL` / `YT_TTS_RETRIES` / `YT_TTS_TIMEOUT` (edge-tts concurrency, retries, per-try timeout).
-
-### Offline voice (Kokoro) and engine routing
-
-The TTS worker has two engines behind one interface (`workers/tts/engines.py`):
-
-| engine | needs | languages |
-|---|---|---|
-| `kokoro` | `pip install -r workers/requirements-kokoro.txt`, then `python workers/tts/fetch_kokoro.py` (~340 MB, once) | en, es, fr, hi, it, ja, pt, zh — **no Bengali** |
-| `edge` | network (Microsoft edge-tts) | ~30 languages incl. Bengali |
-
-`YT_TTS_ENGINE` (worker env), the `ttsEngine` config key or `engine` on `tts_synth` / `tts_dialogue` choose the mode:
-`auto` (default) speaks each chunk with Kokoro when it is ready and knows the language, otherwise with edge-tts, and falls
-back to the other engine when one fails (a dropped network no longer breaks English/Hindi voiceovers; Bengali still needs
-the network). `kokoro` never contacts the network and returns a clear error for a language it cannot speak. `edge` is the
-old behaviour. `GET /health` on the worker shows which engines are ready and which engine each language routes to.
-Kokoro has speed and volume but no pitch control, so emotion pitch is applied as a semitone shift by ffmpeg; its voice
-choice per gender is smaller than edge-tts. Model files live in `YT_TTS_MODELS` (default `~/.cache/ytforge/kokoro`).
-
   Studio config: `renderTimeoutMs` (default 30 min), `captionsTimeoutMs` (default 30 min) and
   `ttsTimeoutMs` (default `requestTimeoutMs`).
   Both workers write the finished file atomically and report `warnings` / `missing` in their JSON; a
@@ -383,7 +364,7 @@ choice per gender is smaller than edge-tts. Model files live in `YT_TTS_MODELS` 
   `cairosvg` (or rsvg-convert) for gradients and transforms: without it the worker falls back to the basic renderer and only
   draws flat shapes. See `skills/yt-scene/SKILL.md`.
 - **3D / cinematic / VFX (optional Blender worker)** — `workers/blender` (port 8105) renders real 3D shots with headless Blender and
-  encodes them with ffmpeg. Tools: `blender_render` (waits), `blender_start` + `blender_status` (background job, `cancel: true` stops
+  encodes them with ffmpeg. Tools: `blender_shot` (preset), `blender_render` (waits), `blender_start` + `blender_status` (background job, `cancel: true` stops
   it), `blender_info` (Blender version + GPU devices). Describe a shot as a JSON `scene` (primitives, text, imported
   `.glb/.gltf/.obj/.fbx/.blend`, lights, a camera with `lookAt`, `orbit`, dolly keyframes and depth of field, background, ground),
   or give a `bpy` `script`, or an existing `blendFile`. Output: `mp4` / `webm` / `mov` (transparent webm/mov for layering over
@@ -391,6 +372,13 @@ choice per gender is smaller than edge-tts. Model files live in `YT_TTS_MODELS` 
   **GPU when there is one, CPU when there is not:** Cycles backends OPTIX → CUDA → HIP → METAL → ONEAPI are tried in that order; with
   none the worker uses a CPU profile (fewer samples, adaptive sampling, denoising, 720p default). `quality` is `draft` /
   `balanced` / `high`; `budgetMinutes` lowers samples frame by frame so the render fits the time you can spend.
+  **Small-model friendly:** `blender_shot` makes a shot from a preset (`orb-reveal`, `turntable`, `title-3d`, `pillars-flythrough`,
+  `floating-shapes`, `spotlight-stage`) and a few options, so a small local model never has to write a scene; `video_pipeline`
+  runs script → voice → 3D shot → captions → final mp4 in one call and reuses finished scenes when called again after a failure.
+  The worker renders one tiny preview frame first and refuses an empty one, keeps CPU-only machines inside what they can finish
+  (resolution, clip length, time budget; every change is reported in `warnings`), and a shot given an `audio` file takes its length
+  from it. A tool family (blender / tts / captions / render / pipeline) that fails 3 times in a row is stopped for a minute
+  (`toolRetryLimit`, `toolRetryCooldownMs` in the config; `toolRetryLimit: 0` turns it off).
   Android/Termux (proot) has no GPU access for Blender, so there it is CPU-only: use `draft` and short clips, or run the Blender
   worker on a PC with a GPU and set `workers.blender` to its URL (like every worker it receives absolute paths, so the workspace
   folder must be visible at the same path on both machines, e.g. a shared/synced folder). For flat 2D story art keep using `scene_render` (much faster).

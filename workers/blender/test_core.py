@@ -23,7 +23,8 @@ with open(os.environ["FAKE_LOG"], "a") as fh:
 cfg = json.load(open(a[a.index("--") + 1]))
 mode = os.environ.get("FAKE_MODE", "ok")
 def png(path, w=64, h=64):
-    raw = b"".join(b"\\x00" + bytes([40, 90, 200]) * w for _ in range(h))
+    grad = os.environ.get("FAKE_PNG") == "gradient"
+    raw = b"".join(b"\\x00" + (b"".join(bytes([(x * 4 + y) % 256, 90, 200]) for x in range(w)) if grad else bytes([40, 90, 200]) * w) for y in range(h))
     def chunk(t, d):
         c = struct.pack(">I", len(d)) + t + d
         return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
@@ -174,6 +175,157 @@ class CoreTests(unittest.TestCase):
         self.assertEqual((n["format"], n["mode"]), ("jpg", "still"))
         n = core.normalize(self.req(out=str(self.tmp / "a.png"), format="mp4"))
         self.assertTrue(n["out"].endswith("a.mp4"))
+
+
+class SafeguardTests(CoreTests):
+    """Scene hints, empty-frame preview, CPU limits and failure explanations."""
+
+    def test_scene_errors_say_how_to_fix_them(self):
+        bad = [
+            ({"objects": [{"type": "sphere", "color": "orange"}]}, "colour"),
+            ({"objects": [{"type": "sphere", "color": [255, 0, 0]}]}, "0..1"),
+            ({"objects": [{"type": "sphere", "name": "orb"}], "camera": {"lookAtObject": "ball"}}, "orb"),
+            ({"objects": [{"type": "sphere", "roughness": 4}]}, "roughness"),
+            ({"objects": [{"type": "dragon"}]}, "Fix"),
+        ]
+        for scene, word in bad:
+            with self.assertRaises(JobError, msg=str(scene)) as cm:
+                core.normalize(self.req(scene=scene))
+            self.assertIn(word, str(cm.exception))
+            self.assertEqual(cm.exception.status_code, 422)
+
+    def test_scene_warnings(self):
+        w = core.validate_scene({"objects": [{"type": "text", "text": "\u09ac\u09be\u0982\u09b2\u09be", "colour": "#fff"}], "camera": {}})
+        joined = " | ".join(w)
+        self.assertIn("font", joined)
+        self.assertIn("keys ignored", joined)
+        self.assertIn("default sun", joined)
+        self.assertIn("camera has no location", joined)
+        self.assertEqual([x for x in core.validate_scene(SCENE) if "ignored" in x], [])
+
+    def test_png_stats(self):
+        def png(w, h, fn, ctype=2):
+            n = 3 if ctype == 2 else 4
+            raw = b"".join(b"\x00" + b"".join(bytes(fn(x, y)[:n]) for x in range(w)) for y in range(h))
+
+            def chunk(t, d):
+                c = struct.pack(">I", len(d)) + t + d
+                return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        f = self.tmp / "s.png"
+        f.write_bytes(png(16, 9, lambda x, y: (10, 10, 10)))
+        st = core.png_stats(f)
+        self.assertTrue(st["uniform"] and st["black"] is False and st["mean"] == 10.0)
+        f.write_bytes(png(16, 9, lambda x, y: (0, 0, 0)))
+        self.assertTrue(core.png_stats(f)["black"])
+        f.write_bytes(png(16, 9, lambda x, y: (x * 10, y * 20, 90)))
+        self.assertFalse(core.png_stats(f)["uniform"])
+        f.write_bytes(png(8, 8, lambda x, y: (50, 50, 50, 0), ctype=6))          # fully transparent
+        self.assertTrue(core.png_stats(f, want_alpha=True)["uniform"])
+        f.write_bytes(png(8, 8, lambda x, y: (50, 50, 50, 255 if x < 4 else 0), ctype=6))
+        self.assertFalse(core.png_stats(f, want_alpha=True)["uniform"])
+        f.write_bytes(b"nope")
+        with self.assertRaises(ValueError):
+            core.png_stats(f)
+
+    def test_png_stats_reads_every_png_filter(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow is not installed")
+        im = Image.new("RGB", (40, 30))
+        im.putdata([((x * 6) % 256, (y * 8) % 256, (x * y) % 256) for y in range(30) for x in range(40)])
+        f = self.tmp / "p.png"
+        im.save(f, optimize=True)
+        st = core.png_stats(f)
+        self.assertFalse(st["uniform"])
+        self.assertEqual((st["width"], st["height"]), (40, 30))
+
+    def test_cpu_limits_are_applied_and_reported(self):
+        r = core.normalize(self.req(width=1920, height=1080, frameStart=None, frameEnd=None, duration=30, quality="high"))
+        notes = core.apply_limits(r, gpu=False)
+        self.assertEqual((r["width"], r["height"]), (1280, 720))
+        self.assertEqual(r["frameEnd"] - r["frameStart"] + 1, 240)
+        self.assertEqual(r["quality"], "balanced")
+        self.assertEqual(r["budgetMinutes"], 30.0)
+        self.assertTrue(any("first 10s" in n for n in notes) and any("budgetMinutes" in n for n in notes))
+        keep = core.normalize(self.req(width=1920, height=1080, duration=30, frameStart=None, frameEnd=None, budgetMinutes=5))
+        self.assertEqual(core.apply_limits(keep, gpu=True), [])
+        self.assertEqual((keep["width"], keep["budgetMinutes"]), (1920, 5))
+        self.assertEqual(core.apply_limits(core.normalize(self.req(out=str(self.tmp / "a.png"), width=1920, height=1080)), gpu=False)[0][:8], "CPU only")
+
+    def test_default_range_is_described_honestly(self):
+        r = core.normalize(self.req(frameStart=None, frameEnd=None))
+        notes = core.apply_limits(r, gpu=False)
+        self.assertTrue(any("no duration given" in n for n in notes), notes)
+        self.assertFalse(any("requested" in n for n in notes), notes)
+        self.assertEqual(r["frameEnd"], 240)
+
+    def test_limits_leave_small_requests_alone(self):
+        r = core.normalize(self.req(budgetMinutes=2, width=640, height=360))
+        self.assertEqual(core.apply_limits(r, gpu=False), [])
+
+    def test_failure_names_the_script_line(self):
+        r = {"script": "import bpy\nx = 1\nbpy.ops.nope()\n"}
+        lines = ["Blender 4.2", "Traceback (most recent call last):", '  File "<script>", line 3, in <module>', "AttributeError: nope", "Error: Python script failed"]
+        msg = core.explain_failure(1, lines, r)
+        self.assertIn("line 3", msg)
+        self.assertIn("bpy.ops.nope()", msg)
+        self.assertIn("Fix:", msg)
+        self.assertIn("AttributeError", msg)
+        self.assertIn("out of memory", core.explain_failure(-9, ["Killed"], {"scene": SCENE}))
+
+    def test_empty_preview_blocks_the_long_render(self):
+        with self.assertRaises(JobError) as cm:
+            core.run(self.req(preview=True), self.update)
+        self.assertEqual(cm.exception.status_code, 422)
+        self.assertIn("nothing is visible", str(cm.exception))
+        self.assertIn("lookAt", str(cm.exception))
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)                 # only the preview ran
+        self.assertEqual([p.name for p in (self.tmp / "o").iterdir()], [])
+
+    def test_good_preview_then_full_render(self):
+        os.environ["FAKE_PNG"] = "gradient"
+        try:
+            res = core.run(self.req(preview=True), self.update)
+        finally:
+            os.environ.pop("FAKE_PNG", None)
+        self.assertTrue(res["preview"]["ok"])
+        self.assertEqual(res["preview"]["frame"], 3)
+        calls = [json.loads(l) for l in self.log.read_text().splitlines()]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(res["frames"], 6)
+        self.assertTrue(any(s == "preview" for _, s, _ in self.progress))
+        self.assertEqual([p.name for p in (self.tmp / "o").iterdir()], ["shot.mp4"])
+
+    def test_preview_can_be_switched_off(self):
+        res = core.run(self.req(preview=False), self.update)
+        self.assertNotIn("preview", res)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_preview_failure_stops_before_the_real_render(self):
+        os.environ["FAKE_MODE"] = "fail"
+        with self.assertRaises(JobError) as cm:
+            core.run(self.req(preview=True), self.update)
+        self.assertIn("preview frame failed", str(cm.exception))
+        self.assertIn("RuntimeError: boom", str(cm.exception))
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_auto_limit_in_a_real_run(self):
+        os.environ["FAKE_PNG"] = "gradient"
+        try:
+            res = core.run(self.req(autoLimit=True, frameStart=None, frameEnd=None, duration=14, width=1920, height=1080), self.update)
+        finally:
+            os.environ.pop("FAKE_PNG", None)
+        self.assertEqual(res["frames"], 240)
+        self.assertTrue(any("first 10s" in n for n in res["autoLimits"]))
+        self.assertTrue(any("first 10s" in w for w in res["warnings"]))
+
+    def test_health_recommends_limits_for_cpu(self):
+        h = core.health(probe=True)
+        self.assertEqual(h["recommended"]["quality"], "draft")
+        self.assertEqual(h["recommended"]["maxShotSeconds"], 10)
+        self.assertTrue(h["safeguards"]["preview"])
 
 
 if __name__ == "__main__":

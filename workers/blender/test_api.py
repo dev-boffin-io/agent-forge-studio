@@ -25,7 +25,7 @@ class BlenderApiTests(unittest.TestCase):
         self.bin = self.tmp / "blender"
         self.bin.write_text(FAKE.format(py=sys.executable), encoding="utf-8")
         self.bin.chmod(self.bin.stat().st_mode | stat.S_IEXEC)
-        self.env = mock.patch.dict(os.environ, {"YT_BLENDER_BIN": str(self.bin), "FAKE_LOG": str(self.tmp / "log"), "FAKE_MODE": "ok"})
+        self.env = mock.patch.dict(os.environ, {"YT_BLENDER_BIN": str(self.bin), "FAKE_LOG": str(self.tmp / "log"), "FAKE_MODE": "ok", "YT_BLENDER_PREVIEW": "0", "YT_BLENDER_AUTOLIMIT": "0"})
         self.env.start()
         self.client = TestClient(main.app)
 

@@ -26,4 +26,19 @@ workspace folder must exist at the same path on both machines (a shared or synce
 Env: `YT_BLENDER_BIN`, `YT_BLENDER_JOBS` (default 1), `YT_BLENDER_THREADS`, `YT_BLENDER_TIMEOUT_MIN` (default 240, 0 = none),
 `YT_BLENDER_MAX_PX`, `YT_BLENDER_MAX_FRAMES`.
 
+**Safeguards (on by default for every job that comes through the HTTP API).**
+
+- *Preview frame* (`preview`, default true for videos): before the long render the worker renders ONE tiny draft frame from the
+  middle of the shot. If Blender or the bpy script fails, or the frame is a single flat colour / fully transparent (camera pointing
+  at nothing), the job fails at once with a `Fix:` hint instead of after an hour. The result carries `preview: {ok, frame, mean, seconds}`.
+  Pass `preview: false`, or set `YT_BLENDER_PREVIEW=0`, to skip it.
+- *CPU limits* (`autoLimit`, default true): when no GPU is found the worker caps the resolution (`YT_BLENDER_CPU_MAX_WIDTH` /
+  `_HEIGHT`, default 1280x720), the clip length (`YT_BLENDER_CPU_MAX_SECONDS`, default 10; loop the clip in `render_video`),
+  lowers `high` to `balanced` for clips over 5 s, and sets `budgetMinutes` to `YT_BLENDER_CPU_BUDGET_PER_SEC` (default 3) minutes
+  per video second (3-60) when none is given. Every change is listed in `autoLimits` and `warnings`. Pass `autoLimit: false`, or set
+  `YT_BLENDER_AUTOLIMIT=0`, to render exactly what was asked. A GPU, or `device: "gpu"`, is never limited.
+- *Explained failures*: a failing bpy script reports the Python traceback, the offending script line and a `Fix:` line; scene
+  validation errors say what to change (colours must be `#rrggbb`, `lookAtObject` must name an object, ...).
+- `GET /health?probe=1` returns `recommended` (quality, resolution, `maxShotSeconds` for this machine) and `safeguards`.
+
 Tests: `python -m unittest discover -s workers/blender` (core/driver tests use a fake `blender`, no Blender needed).
