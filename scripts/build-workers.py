@@ -38,6 +38,9 @@ HIDDEN = (
     "edge_tts", "edge_tts.communicate", "edge_tts.exceptions", "edge_tts.util",
     "cairosvg", "cairocffi", "tinycss2", "cssselect2", "defusedxml", "httpx",
 )
+# Heavy packages that may sit in the same venv (openai-whisper, tensorboard ...) and that PyInstaller can drag in through
+# onnxruntime's hooks. No worker imports them (captions calls the whisper CLI as a subprocess), so keep them out of the bundle.
+EXCLUDES = ("torch", "torchvision", "torchaudio", "tensorboard", "tensorflow", "triton", "IPython", "matplotlib")
 COLLECT_ALL = ("edge_tts", "cairosvg", "cairocffi", "tinycss2", "cssselect2", "defusedxml",
                # optional offline voice (workers/requirements-kokoro.txt); bundled only when installed
                "kokoro_onnx", "espeakng_loader", "phonemizer", "language_tags", "csvw")
@@ -143,6 +146,8 @@ def main() -> int:
     for name in COLLECT_ALL:
         if available(name):
             cmd += ["--collect-all", name]
+    for name in EXCLUDES:
+        cmd += ["--exclude-module", name]
     if available("edge_tts"):
         cmd += ["--copy-metadata", "edge-tts"]
     cmd.append(str(ROOT / "workers" / "afs_workers.py"))
