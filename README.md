@@ -25,6 +25,7 @@ Key fields:
 - `terminal` — set `false` to hide/disable the user terminal (default `true`). Toggle it in **Settings → Show terminal panel**.
 - `pexelsApiKey` / `pixabayApiKey` — optional stock-footage API keys. Keyless public Pexels/Pixabay search and Wikimedia Commons work without them; paste keys in **Settings → Video & stock footage** or set `PEXELS_API_KEY` / `PIXABAY_API_KEY`.
 - `voiceRate` / `voicePitch` / `voiceVolume` — edge-tts prosody (defaults `-4%`, `+0Hz`, `+0%`).
+- `ttsEngine` — voice engine: `auto` (default; Kokoro offline for en/es/fr/hi/it/ja/pt/zh when installed, edge-tts for everything else, each falling back to the other), `kokoro` (offline only) or `edge`. See **Offline voice (Kokoro)** below.
 - `music` — local background music: `{ "enabled": true, "dir": "music", "volume": 0.12, "duck": true, "fadeSeconds": 2 }`.
 - `wan2gp` — a local or remote **Wan2GP MCP server** for image / video / audio generation (see the section below).
 - `imageGen` / `videoGen` — image / video generation with a **provider's own model**, no Wan2GP needed (see "Image and video generation with provider models").
@@ -328,6 +329,24 @@ See `workers/README.md` for the worker overview, tests and external-tool require
 - **Reliability knobs** (worker env): `YT_RENDER_JOBS` (renders at once, default 1 — extra requests
   queue instead of fighting for RAM), `YT_RENDER_SEGMENT` (b-roll cut length, default 6 s),
   `YT_TTS_PARALLEL` / `YT_TTS_RETRIES` / `YT_TTS_TIMEOUT` (edge-tts concurrency, retries, per-try timeout).
+
+### Offline voice (Kokoro) and engine routing
+
+The TTS worker has two engines behind one interface (`workers/tts/engines.py`):
+
+| engine | needs | languages |
+|---|---|---|
+| `kokoro` | `pip install -r workers/requirements-kokoro.txt`, then `python workers/tts/fetch_kokoro.py` (~340 MB, once) | en, es, fr, hi, it, ja, pt, zh — **no Bengali** |
+| `edge` | network (Microsoft edge-tts) | ~30 languages incl. Bengali |
+
+`YT_TTS_ENGINE` (worker env), the `ttsEngine` config key or `engine` on `tts_synth` / `tts_dialogue` choose the mode:
+`auto` (default) speaks each chunk with Kokoro when it is ready and knows the language, otherwise with edge-tts, and falls
+back to the other engine when one fails (a dropped network no longer breaks English/Hindi voiceovers; Bengali still needs
+the network). `kokoro` never contacts the network and returns a clear error for a language it cannot speak. `edge` is the
+old behaviour. `GET /health` on the worker shows which engines are ready and which engine each language routes to.
+Kokoro has speed and volume but no pitch control, so emotion pitch is applied as a semitone shift by ffmpeg; its voice
+choice per gender is smaller than edge-tts. Model files live in `YT_TTS_MODELS` (default `~/.cache/ytforge/kokoro`).
+
   Studio config: `renderTimeoutMs` (default 30 min), `captionsTimeoutMs` (default 30 min) and
   `ttsTimeoutMs` (default `requestTimeoutMs`).
   Both workers write the finished file atomically and report `warnings` / `missing` in their JSON; a

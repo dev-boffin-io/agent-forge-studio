@@ -1,0 +1,7 @@
+# Optional: Kokoro offline voice for the TTS worker (en, es, fr, hi, it, ja, pt, zh - NOT Bengali).
+#   python -m pip install -r workers/requirements-kokoro.txt
+#   python workers/tts/fetch_kokoro.py          # downloads kokoro-v1.0.onnx + voices-v1.0.bin (~340 MB)
+# Without it everything keeps working through edge-tts (engine "auto" simply never picks Kokoro).
+# kokoro-onnx: MIT, Kokoro-82M model: Apache 2.0.
+kokoro-onnx
+numpy

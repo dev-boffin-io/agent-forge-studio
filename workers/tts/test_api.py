@@ -30,6 +30,9 @@ fake = types.ModuleType("edge_tts")
 fake.Communicate = FakeCommunicate
 sys.modules["edge_tts"] = fake
 
+import os
+os.environ["YT_TTS_ENGINE"] = "edge"      # these tests fake edge-tts only; test_engines.py covers Kokoro routing
+
 import main  # noqa: E402  (after the fake is installed)
 
 

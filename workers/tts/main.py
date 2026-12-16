@@ -1,4 +1,4 @@
-"""TTS worker — real voiceover synthesis via edge-tts.
+"""TTS worker — real voiceover synthesis: Kokoro (offline) and edge-tts (online), see engines.py.
 
 Runs as a tiny FastAPI service so the Node app stays zero-runtime-dependency and the
 heavy audio stack lives in its own Python environment. Start it with:
@@ -9,7 +9,7 @@ heavy audio stack lives in its own Python environment. Start it with:
     uvicorn main:app --host 127.0.0.1 --port 8101
 
 Endpoints:
-    GET  /health   -> {"ok": true, "edgeTts": <bool>, "ffmpeg": <bool>}
+    GET  /health   -> {"ok": true, "edgeTts": <bool>, "ffmpeg": <bool>, "engine": "auto", "engines": {...}, "routing": {"en": "kokoro", "bn": "edge", ...}}
     POST /synth    -> {"text", "lang"?: "bn", "voice"?: "...", "rate"?: "-4%",
                        "pitch"?: "+0Hz", "volume"?: "+0%", "out"?: "<abs .mp3>"}
                       The language of every sentence is detected from its script and spoken with a
@@ -33,6 +33,11 @@ Expressive voices (all optional on /synth, so old requests behave exactly as bef
     POST /music     -> {"mood": "sad", "seconds": 30} or {"sections": [{"mood","seconds"}]}: original background
                        music generated locally (no files, no API key).
 
+Engines (env YT_TTS_ENGINE = auto | kokoro | edge, or "engine" in a request): `auto` (default) speaks the languages Kokoro
+covers (en, es, fr, hi, it, ja, pt, zh) offline when it is installed, and everything else (Bengali ...) with edge-tts; a chunk
+falls back to the other engine when one fails. `kokoro` never touches the network. `edge` is the old behaviour.
+Kokoro files: YT_TTS_MODELS (default ~/.cache/ytforge/kokoro) with kokoro-v1.0.onnx + voices-v1.0.bin (python fetch_kokoro.py).
+
 Tuning (env): YT_TTS_PARALLEL (chunks synthesised at once, default 3), YT_TTS_RETRIES (default 3),
 YT_TTS_TIMEOUT (seconds per attempt, default 90).
 """
@@ -54,6 +59,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+import engines
 import langvoice
 import musicgen
 import voicecast
@@ -84,6 +90,7 @@ class TTSReq(BaseModel):
     semitones: float | None = None  # extra pitch shift for a custom character voice
     expressive: bool | None = None  # guess an emotion for every sentence from its words and punctuation
     music: dict | str | bool | None = None  # also write background music (see /dialogue)
+    engine: str | None = None     # auto | kokoro | edge (default YT_TTS_ENGINE or auto)
 
 
 class LineReq(BaseModel):
@@ -100,6 +107,7 @@ class LineReq(BaseModel):
     volume: str | None = None
     semitones: float | None = None
     pause: float | None = None    # seconds of silence after this line (default `gap`)
+    engine: str | None = None
 
 
 class DialogueReq(BaseModel):
@@ -110,6 +118,7 @@ class DialogueReq(BaseModel):
     gap: float | None = None              # silence between speakers, seconds (default 0.3)
     music: dict | str | bool | None = None  # true/"auto"/"sad"/{mood, volume, duck, sections}
     out: str | None = None
+    engine: str | None = None             # auto | kokoro | edge
 
 
 class MusicReq(BaseModel):
@@ -142,13 +151,13 @@ def _out_dir() -> Path:
     return d
 
 
-def _target_path(req: TTSReq, prosody: dict) -> Path:
+def _target_path(req: TTSReq, prosody: dict, plan: str = "") -> Path:
     if req.out:
         p = Path(req.out)
         p.parent.mkdir(parents=True, exist_ok=True)
         return p
     key = (f"{req.voice or 'auto'}\x00{req.lang or ''}\x00{prosody['rate']}\x00{prosody['pitch']}"
-           f"\x00{prosody['volume']}\x00{req.text}").encode()
+           f"\x00{prosody['volume']}\x00{plan}\x00{req.text}").encode()
     return _out_dir() / f"{hashlib.sha1(key).hexdigest()[:16]}.mp3"
 
 
@@ -229,41 +238,36 @@ def merge_mp3(parts: list[Path], target: Path) -> str | None:
     return warning
 
 
-async def _synth_chunk(edge_tts, chunk: dict, voice: str, prosody: dict, part: Path, sem: asyncio.Semaphore) -> None:
-    """One edge-tts request with a timeout and retries.
+_router = engines.Router(engines.EdgeEngine(retries=lambda: _RETRIES, timeout=lambda: _TIMEOUT), engines.KokoroEngine())
 
-    edge-tts talks to a Microsoft websocket; timeouts, dropped sockets and 'no audio received' happen
-    now and then. Without retries each of those failed the whole voiceover ("sometimes it breaks")."""
-    last: BaseException | None = None
-    async with sem:
-        for attempt in range(1, _RETRIES + 1):
-            try:
-                await asyncio.wait_for(edge_tts.Communicate(chunk["text"], voice, **prosody).save(str(part)), _TIMEOUT)
-                if part.exists() and part.stat().st_size > 0:
-                    return
-                last = RuntimeError("empty audio file")
-            except ValueError as e:                     # bad voice/prosody: retrying cannot help
-                raise HTTPException(status_code=422, detail=f"edge-tts rejected {voice}: {e}")
-            except Exception as e:                      # timeout, websocket, NoAudioReceived, ...
-                last = e
-            part.unlink(missing_ok=True)
-            if attempt < _RETRIES:
-                await asyncio.sleep(min(8.0, 1.5 ** attempt) + random.random() * 0.5)
-    raise HTTPException(
-        status_code=502,
-        detail=f"edge-tts failed for {chunk['lang']} text with {voice} after {_RETRIES} attempts: "
-               f"{type(last).__name__}: {last}".rstrip(": "),
-    )
+
+def _http(e: engines.SynthError) -> HTTPException:
+    return HTTPException(status_code=e.status, detail=str(e))
+
+
+def _chain(lang: str, *, explicit: str | None, mode: str | None, gender: str | None = None, variant: int = 0,
+           edge_voice: str | None = None, edge_default: str | None = None) -> list:
+    """The engines to try for one chunk, best first (see engines.Router.chain)."""
+    try:
+        return _router.chain(lang, explicit=explicit, mode=mode, gender=gender, variant=variant,
+                             edge_voice=edge_voice, edge_default=edge_default)
+    except engines.SynthError as e:
+        raise _http(e)
+
+
+async def _synth_routed(chain: list, chunk: dict, prosody: dict, part: Path, sem: asyncio.Semaphore, warnings: list) -> dict:
+    """Synthesise one chunk with the first engine of `chain` that works -> {"engine", "voice"}."""
+    try:
+        return await _router.synth(chain, chunk, prosody, part, sem, warnings)
+    except engines.SynthError as e:
+        raise _http(e)
 
 
 @app.get("/health")
 def health() -> dict:
-    try:
-        import edge_tts  # noqa: F401
-        have_edge = True
-    except ImportError:
-        have_edge = False
-    return {"ok": True, "edgeTts": have_edge, "ffmpeg": bool(shutil.which("ffmpeg"))}
+    out = {"ok": True, "edgeTts": _router.edge.installed(), "ffmpeg": bool(shutil.which("ffmpeg"))}
+    out.update(_router.describe())
+    return out
 
 
 @app.get("/voices")
@@ -271,7 +275,8 @@ def voices() -> dict:
     """The built-in native voice per language (overridable with YT_TTS_VOICES / YT_TTS_VOICE)."""
     return {"voices": langvoice.VOICES, "byGender": voicecast.VOICE_TABLE,
             "emotions": sorted(voicecast.EMOTIONS), "ages": ["child", "young", "adult", "elder"],
-            "moods": sorted(musicgen.MOODS)}
+            "moods": sorted(musicgen.MOODS), "engine": engines.normalize_mode(None), "kokoroVoices": engines.KOKORO_BY_GENDER,
+            "routing": _router.routing()}
 
 
 @app.post("/synth")
@@ -285,23 +290,23 @@ async def synth(req: TTSReq) -> dict:
     if not chunks:
         raise HTTPException(status_code=400, detail="text has nothing speakable (only punctuation?)")
 
-    try:
-        import edge_tts
-    except ImportError as e:  # pragma: no cover - depends on the worker env
-        raise HTTPException(status_code=503, detail=f"edge-tts is not installed: {e}")
-
+    mode = engines.normalize_mode(req.engine)
     prosody = _prosody(req)
-    target = _target_path(req, prosody)
     warnings: list[str] = []
     segments: list[dict] = []
-    voices_for: list[str] = []
+    chains: list[list] = []
+    edge_explicit = None if _router.kokoro.owns_voice(req.voice) else req.voice
     for chunk in chunks:                                # deterministic, so also valid for cache hits
-        voice, warn = langvoice.voice_for(chunk["lang"], req.voice)
+        voice, warn = langvoice.voice_for(chunk["lang"], edge_explicit)
         if warn and warn not in warnings:
             warnings.append(warn)
-        voices_for.append(voice)
-        segments.append({"lang": chunk["lang"], "voice": voice, "chars": len(chunk["text"])})
+        default, _ = langvoice.voice_for(chunk["lang"], None)
+        chain = _chain(chunk["lang"], explicit=req.voice, mode=mode, edge_voice=voice, edge_default=default)
+        chains.append(chain)
+        segments.append({"lang": chunk["lang"], "voice": chain[0][1], "engine": chain[0][0].name, "chars": len(chunk["text"])})
 
+    plan = "|".join(f"{c[0][0].name}:{c[0][1]}" for c in chains)
+    target = _target_path(req, prosody, plan)
     key = str(target)
     lock = _locks.get(key) or _locks.setdefault(key, asyncio.Lock())
     async with lock:
@@ -312,12 +317,14 @@ async def synth(req: TTSReq) -> dict:
                 sem = asyncio.Semaphore(_PARALLEL)
                 parts = [tmp / f"part{i:04d}.mp3" for i in range(len(chunks))]
                 results = await asyncio.gather(
-                    *(_synth_chunk(edge_tts, c, v, prosody, p, sem) for c, v, p in zip(chunks, voices_for, parts)),
+                    *(_synth_routed(ch, c, prosody, p, sem, warnings) for ch, c, p in zip(chains, chunks, parts)),
                     return_exceptions=True,
                 )
                 for r in results:                       # all tasks are finished before the temp dir goes
                     if isinstance(r, BaseException):
                         raise r
+                for seg, used in zip(segments, results):    # report what really spoke (a fallback may have taken over)
+                    seg["voice"], seg["engine"] = used["voice"], used["engine"]
                 merge_warning = await asyncio.to_thread(merge_mp3, parts, target)
                 if merge_warning:
                     warnings.append(merge_warning)
@@ -326,9 +333,9 @@ async def synth(req: TTSReq) -> dict:
         duration = await asyncio.to_thread(_duration_seconds, target)    # ffprobe must not block the loop
 
     if not target.exists() or target.stat().st_size == 0:
-        raise HTTPException(status_code=502, detail="edge-tts produced no audio")
+        raise HTTPException(status_code=502, detail="the speech engines produced no audio")
     out = {"audio": str(target), "duration": duration, "segments": segments, "prosody": prosody,
-           "cached": bool(cached), "stub": False}
+           "engine": mode, "engines": sorted({s["engine"] for s in segments}), "cached": bool(cached), "stub": False}
     if warnings:
         out["warnings"] = warnings
     return out
@@ -376,53 +383,61 @@ def _silence(path: Path, seconds: float) -> None:
                     "-c:a", "libmp3lame", "-b:a", "48k", str(path)], capture_output=True, check=True, timeout=60)
 
 
-async def _synth_with_fallback(edge_tts, chunk: dict, voice: str, default: str, prosody: dict, part: Path, sem, warnings: list) -> str:
-    try:
-        await _synth_chunk(edge_tts, chunk, voice, prosody, part, sem)
-        return voice
-    except HTTPException:
-        if voice == default:
-            raise
-    msg = f"voice {voice} is not available on the service, used {default}"
-    if msg not in warnings:
-        warnings.append(msg)
-    await _synth_chunk(edge_tts, chunk, default, prosody, part, sem)
-    return default
+def _kokoro_pitch_fx(prosody: dict, fx: dict) -> tuple[dict, dict]:
+    """Kokoro has no pitch prosody: turn the requested pitch offset (Hz around ~160 Hz) into an ffmpeg semitone shift."""
+    import math
+    mt = re.match(r"^([+-]?\d{1,3})Hz$", str(prosody.get("pitch") or "+0Hz"))
+    hz = int(mt.group(1)) if mt else 0
+    if not hz:
+        return prosody, fx
+    fx = dict(fx)
+    fx["semitones"] = float(fx.get("semitones") or 0.0) + 12.0 * math.log2(max(40.0, 160.0 + hz) / 160.0)
+    return {**prosody, "pitch": "+0Hz"}, fx
 
 
-async def _render_segment(edge_tts, spec: dict, tmp: Path, tag: str, sem, warnings: list) -> dict:
+async def _render_segment(spec: dict, tmp: Path, tag: str, sem, warnings: list) -> dict:
     chunks = langvoice.plan(spec["text"], spec.get("lang"))
     if not chunks:
         return {}
     gender, age = voicecast.norm_gender(spec.get("gender")), voicecast.norm_age(spec.get("age"))
     emotion = voicecast.norm_emotion(spec.get("emotion"))
+    mode = engines.normalize_mode(spec.get("engine"))
     base = {"rate": spec.get("rate") or os.environ.get("YT_TTS_RATE", "-4%"),
             "pitch": spec.get("pitch") or os.environ.get("YT_TTS_PITCH", "+0Hz"),
             "volume": spec.get("volume") or os.environ.get("YT_TTS_VOLUME", "+0%")}
+    explicit = spec.get("voice") if (spec.get("voice") and str(spec["voice"]).lower() != "auto") else None
+    kokoro_voice = bool(explicit and _router.kokoro.owns_voice(explicit))
     parts: list[Path] = []
     used: list[dict] = []
     prosody_used: dict = {}
     for j, chunk in enumerate(chunks):
         default, _ = langvoice.voice_for(chunk["lang"], None)
-        if spec.get("voice") and spec["voice"].lower() != "auto":
-            voice, warn = langvoice.voice_for(chunk["lang"], spec["voice"])
+        if explicit and not kokoro_voice:
+            voice, warn = langvoice.voice_for(chunk["lang"], explicit)
             vgender, child = _voice_info(voice)
         else:
             voice, vgender, child, warn = voicecast.pick_voice(chunk["lang"], gender, age, default, spec.get("variant", 0))
         if warn and warn not in warnings:
             warnings.append(warn)
+        chain = _chain(chunk["lang"], explicit=explicit, mode=mode, gender=gender, variant=int(spec.get("variant", 0) or 0),
+                       edge_voice=voice, edge_default=default)
+        first_engine, first_voice = chain[0]
+        if first_engine.name == "kokoro":                # judge the voice by what will really speak
+            vgender, child = ("female" if first_voice[1] == "f" else "male"), False
         prosody, fx = voicecast.shape(base, gender=gender, age=age, emotion=emotion, intensity=spec.get("intensity"),
                                       voice_gender=vgender, child_voice=child, semitones=spec.get("semitones") or 0.0)
         for key, rx, ex in (("rate", _RATE_RE, "-4%"), ("volume", _RATE_RE, "+0%"), ("pitch", _PITCH_RE, "+0Hz")):
             if not rx.match(prosody[key]):
                 raise HTTPException(status_code=422, detail=f"invalid {key} {prosody[key]!r} (expected like {ex!r})")
+        if first_engine.name == "kokoro":
+            prosody, fx = _kokoro_pitch_fx(prosody, fx)
         part = tmp / f"{tag}c{j:03d}.mp3"
-        voice = await _synth_with_fallback(edge_tts, chunk, voice, default, prosody, part, sem, warnings)
+        got = await _synth_routed(chain, chunk, prosody, part, sem, warnings)
         w = await asyncio.to_thread(_apply_af, part, voicecast.audio_filter(fx))
         if w and w not in warnings:
             warnings.append(w)
         parts.append(part)
-        used.append({"lang": chunk["lang"], "voice": voice, "chars": len(chunk["text"])})
+        used.append({"lang": chunk["lang"], "voice": got["voice"], "engine": got["engine"], "chars": len(chunk["text"])})
         prosody_used = prosody
     out = tmp / f"{tag}.mp3"
     mw = await asyncio.to_thread(merge_mp3, parts, out)
@@ -467,11 +482,7 @@ def _music_plan(timeline: list[dict], total: float, hint: str, default_mood: str
     return out
 
 
-async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, cast: dict, target: Path, music) -> dict:
-    try:
-        import edge_tts
-    except ImportError as e:  # pragma: no cover
-        raise HTTPException(status_code=503, detail=f"edge-tts is not installed: {e}")
+async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, cast: dict, target: Path, music, engine: str | None = None) -> dict:
     cast = cast or {}
     variants = _cast_variants(lines, cast)
     specs: list[dict] = []
@@ -480,7 +491,8 @@ async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, ca
         prof = {**(cast.get(sp) or {}), **{k: v for k, v in ln.items() if v is not None and k not in ("text", "pause")}}
         for si, seg in enumerate(voicecast.expand(ln["text"], bool(expressive or prof.get("expressive")), langvoice.split_sentences)):
             spec = dict(prof)
-            spec.update(text=seg["text"], lang=prof.get("lang") or lang, variant=variants.get(sp, 0), speaker=sp or None, line=li)
+            spec.update(text=seg["text"], lang=prof.get("lang") or lang, variant=variants.get(sp, 0), speaker=sp or None, line=li,
+                        engine=prof.get("engine") or engine)
             if seg["emotion"]:
                 spec["emotion"] = seg["emotion"]
             if seg["intensity"] is not None:
@@ -495,7 +507,7 @@ async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, ca
     warnings: list[str] = []
     try:
         sem = asyncio.Semaphore(_PARALLEL)
-        results = await asyncio.gather(*(_render_segment(edge_tts, sp, tmp, f"s{i:04d}", sem, warnings) for i, sp in enumerate(specs)),
+        results = await asyncio.gather(*(_render_segment(sp, tmp, f"s{i:04d}", sem, warnings) for i, sp in enumerate(specs)),
                                        return_exceptions=True)
         for r in results:
             if isinstance(r, BaseException):
@@ -521,7 +533,7 @@ async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, ca
             timeline.append({"line": sp["line"], "speaker": sp["speaker"], "text": sp["text"], "start": round(clock, 3),
                              "end": round(clock + dur, 3), "emotion": res["emotion"], "intensity": sp.get("intensity"),
                              "gender": res["gender"], "age": res["age"], "voice": res["chunks"][0]["voice"] if res["chunks"] else None,
-                             "prosody": res["prosody"]})
+                             "engine": res["chunks"][0]["engine"] if res["chunks"] else None, "prosody": res["prosody"]})
             clock += dur
             if pause > 0.01:
                 ms = int(round(min(pause, 6.0) * 1000))
@@ -539,7 +551,8 @@ async def _dialogue(lines: list[dict], *, lang, expressive: bool, gap: float, ca
         shutil.rmtree(tmp, ignore_errors=True)
     total = await asyncio.to_thread(_duration_seconds, target)
     out = {"audio": str(target), "duration": total, "lines": timeline, "warnings": warnings, "stub": False,
-           "segments": [c for t in timeline for c in ([{"lang": None, "voice": t["voice"], "chars": len(t["text"])}])]}
+           "segments": [{"lang": None, "voice": t["voice"], "engine": t.get("engine"), "chars": len(t["text"])} for t in timeline],
+           "engines": sorted({t["engine"] for t in timeline if t.get("engine")})}
     if music:
         out.update(await _make_music(music, timeline, total, target, " ".join(t["text"] for t in timeline)))
     if not out["warnings"]:
@@ -600,10 +613,12 @@ async def _cached_or_build(key_obj, req_out: str | None, build):
 async def _synth_expressive(req: TTSReq, text: str) -> dict:
     line = {"text": text, "emotion": req.emotion, "intensity": req.intensity, "gender": req.gender, "age": req.age,
             "voice": req.voice, "lang": req.lang, "rate": req.rate, "pitch": req.pitch, "volume": req.volume, "semitones": req.semitones}
-    key = {"line": line, "expressive": bool(req.expressive), "music": req.music}
+    key = {"line": line, "expressive": bool(req.expressive), "music": req.music, "engine": engines.normalize_mode(req.engine),
+           "routing": _router.routing(req.engine)}
 
     async def build(target: Path) -> dict:
-        body = await _dialogue([line], lang=req.lang, expressive=bool(req.expressive), gap=0.3, cast={}, target=target, music=req.music)
+        body = await _dialogue([line], lang=req.lang, expressive=bool(req.expressive), gap=0.3, cast={}, target=target, music=req.music,
+                               engine=req.engine)
         body["prosody"] = body["lines"][0]["prosody"] if body["lines"] else {}
         return body
     return await _cached_or_build(key, req.out, build)
@@ -617,11 +632,12 @@ async def dialogue(req: DialogueReq) -> dict:
         raise HTTPException(status_code=400, detail="lines is required")
     if len(lines) > 400:
         raise HTTPException(status_code=413, detail="at most 400 lines per request")
-    key = {"lines": lines, "cast": req.cast or {}, "lang": req.lang, "expressive": bool(req.expressive), "gap": req.gap, "music": req.music}
+    key = {"lines": lines, "cast": req.cast or {}, "lang": req.lang, "expressive": bool(req.expressive), "gap": req.gap, "music": req.music,
+           "engine": engines.normalize_mode(req.engine), "routing": _router.routing(req.engine)}
 
     async def build(target: Path) -> dict:
         return await _dialogue(lines, lang=req.lang, expressive=bool(req.expressive), gap=float(0.3 if req.gap is None else req.gap),
-                               cast=req.cast or {}, target=target, music=req.music)
+                               cast=req.cast or {}, target=target, music=req.music, engine=req.engine)
     return await _cached_or_build(key, req.out, build)
 
 

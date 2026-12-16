@@ -38,7 +38,9 @@ HIDDEN = (
     "edge_tts", "edge_tts.communicate", "edge_tts.exceptions", "edge_tts.util",
     "cairosvg", "cairocffi", "tinycss2", "cssselect2", "defusedxml", "httpx",
 )
-COLLECT_ALL = ("edge_tts", "cairosvg", "cairocffi", "tinycss2", "cssselect2", "defusedxml")
+COLLECT_ALL = ("edge_tts", "cairosvg", "cairocffi", "tinycss2", "cssselect2", "defusedxml",
+               # optional offline voice (workers/requirements-kokoro.txt); bundled only when installed
+               "kokoro_onnx", "espeakng_loader", "phonemizer", "language_tags", "csvw")
 
 
 def available(name: str) -> bool:

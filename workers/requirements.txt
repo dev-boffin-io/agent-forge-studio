@@ -12,6 +12,7 @@ pydantic
 pillow
 cairosvg
 edge-tts>=7.0
+# optional offline voice: see workers/requirements-kokoro.txt
 
 # Worker API tests (FastAPI TestClient)
 httpx
