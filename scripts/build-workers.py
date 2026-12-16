@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKERS = ("tts", "render", "captions", "graphics", "blender")
+WORKERS = ("tts", "render", "captions", "graphics", "blender", "desktop")
 REQUIRED = ("PyInstaller", "fastapi", "uvicorn", "pydantic", "PIL", "edge_tts")
 OPTIONAL = ("cairosvg", "cairocffi", "tinycss2", "cssselect2", "defusedxml", "httpx")
 HIDDEN = (
@@ -64,7 +64,7 @@ def local_modules() -> set[str]:
 def discovered_imports() -> set[str]:
     found = set()
     for path in sorted((ROOT / "workers").rglob("*.py")):
-        if "__pycache__" in path.parts or path.name.startswith("test_"):
+        if "__pycache__" in path.parts or path.name.startswith("test_") or path.name == "shell.py":   # shell.py = PyQt6 GUI, run from source
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))

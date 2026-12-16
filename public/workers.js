@@ -1,4 +1,4 @@
-/* Workers tab — start/stop the local media workers (tts, render, captions, graphics, blender) and see if they're running. */
+/* Workers tab — start/stop the local media workers (tts, render, captions, graphics, blender, desktop) and see if they're running. */
 (function () {
   const $ = (id) => document.getElementById(id);
   const LABEL = { running: 'Running', starting: 'Starting…', stopped: 'Stopped', external: 'Running (external)' };

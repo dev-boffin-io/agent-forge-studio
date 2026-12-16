@@ -10,6 +10,7 @@ Auto-Forge runs its media pipeline in five small FastAPI services. All Python de
 | `captions` | 8103 | yes | SRT, VTT and word-level captions through a Whisper CLI |
 | `graphics` | 8104 | optional | SVG/PNG/JPG/WEBP/GIF images and animated story scenes |
 | `blender` | 8105 | optional | 3D, cinematic and VFX renders with headless Blender |
+| `desktop` | 8106 | optional | Screen capture + mouse/keyboard on a Windows PC, behind a PyQt6 shell (Stop button, confirmations, hotkey). See [`desktop/README.md`](desktop/README.md) |
 
 External tools stay external: `ffmpeg`/`ffprobe` (all video work), a Whisper CLI for captions, and
 Blender for the 3D worker. See the main [README](../README.md) and
@@ -44,6 +45,7 @@ Start each worker from the repository root, in its own terminal:
 (cd workers/captions && uvicorn main:app --host 127.0.0.1 --port 8103)
 (cd workers/graphics && uvicorn main:app --host 127.0.0.1 --port 8104)   # optional
 (cd workers/blender  && uvicorn main:app --host 127.0.0.1 --port 8105)   # optional, needs Blender
+python workers/desktop/shell.py                                           # optional, Windows PC: starts the desktop worker (8106) + safety shell
 ```
 
 The studio's **Workers** tab can also start, stop and tail them. It uses one launcher,

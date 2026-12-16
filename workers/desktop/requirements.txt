@@ -1,0 +1,8 @@
+# Desktop worker + PyQt6 shell: install on the Windows PC whose screen the agent controls.
+#   python -m pip install -r workers/desktop/requirements.txt
+# (plus the shared worker runtime from workers/requirements.txt: fastapi, uvicorn, pydantic, pillow)
+pyautogui
+mss
+PyQt6
+# optional: global kill hotkey on Linux/macOS (Windows uses RegisterHotKey, no extra package)
+# pynput

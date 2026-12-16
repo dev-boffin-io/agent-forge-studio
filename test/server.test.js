@@ -56,7 +56,7 @@ test('server boots, serves the UI and answers the HTTP API', async (t) => {
   const workersRes = await fetch(base + '/api/workers');
   assert.equal(workersRes.status, 200);
   const workers = await workersRes.json();
-  assert.deepEqual(workers.workers.map((w) => w.name), ['tts', 'render', 'captions', 'graphics', 'blender']);
+  assert.deepEqual(workers.workers.map((w) => w.name), ['tts', 'render', 'captions', 'graphics', 'blender', 'desktop']);
   assert.equal((await fetch(base + '/api/workers/nope/start', { method: 'POST' })).status, 404);
 
   const sessionsRes = await fetch(base + '/api/sessions');

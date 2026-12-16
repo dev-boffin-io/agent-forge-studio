@@ -5,8 +5,9 @@
     afs-workers run tts                    # run ONE worker in the foreground (what the studio's Workers tab spawns)
     afs-workers run render --port 9102 --host 127.0.0.1
     afs-workers run tts --check            # import one worker and exit (build/CI smoke test)
-    afs-workers check                      # import all five workers; non-zero exit if any fails
-    afs-workers all                        # run every worker, each in its own child process; Ctrl+C stops all
+    afs-workers check                      # import every worker; non-zero exit if any fails
+    afs-workers all                        # run every media worker, each in its own child process; Ctrl+C stops all
+                                           # (the `desktop` worker is only started by name: `afs-workers all desktop`)
 
 Each worker still runs as its own process (render/graphics/blender all have a module called `core`, so they can't share
 one interpreter). The studio binary starts/stops them through `afs-workers run <name>` — see lib/workers.js.
@@ -31,14 +32,20 @@ WORKERS = {            # name -> default port
     "captions": 8103,
     "graphics": 8104,
     "blender": 8105,
+    "desktop": 8106,       # screen + mouse/keyboard control; never part of `all` (it needs a display and the PyQt6 shell)
 }
 
 if False:  # pragma: no cover — never runs; lets PyInstaller see what the worker sources import
     import asyncio, ast, copy, functools, glob, hashlib, json, math, queue, random, re, shutil  # noqa: E401
     import tempfile, threading, time, uuid, weakref, xml.etree.ElementTree, xml.sax.saxutils  # noqa: E401
     import fastapi, pydantic, uvicorn  # noqa: E401
+    import base64, hmac, io, secrets, dataclasses  # noqa: E401   (desktop worker)
     try:
         import PIL, cairosvg, edge_tts, httpx  # noqa: E401
+    except ImportError:
+        pass
+    try:
+        import mss, pyautogui  # noqa: E401   (desktop worker, Windows)
     except ImportError:
         pass
 
@@ -91,7 +98,7 @@ def check_all() -> int:
 
 
 def run_all(host: str, only: list[str]) -> int:
-    names = only or list(WORKERS)
+    names = only or [n for n in WORKERS if n != "desktop"]
     kids = {n: subprocess.Popen(self_cmd("run", n, "--host", host, "--port", str(WORKERS[n]))) for n in names}
     print("afs-workers: " + ", ".join(f"{n}:{WORKERS[n]}" for n in kids), flush=True)
 

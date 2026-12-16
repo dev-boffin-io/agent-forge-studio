@@ -363,6 +363,15 @@ See `workers/README.md` for the worker overview, tests and external-tool require
   effects (dust, fireflies, rain, snow, sparkles, vignette) and a camera push/pan. Output is mp4/webm/gif/webp/png/svg. It needs
   `cairosvg` (or rsvg-convert) for gradients and transforms: without it the worker falls back to the basic renderer and only
   draws flat shapes. See `skills/yt-scene/SKILL.md`.
+- **Desktop control (optional, Windows PC)** — `workers/desktop` (port 8106) + a PyQt6 shell (`python workers/desktop/shell.py`). The agent can
+  see the screen and drive the real mouse/keyboard: `desktop_look` (screenshot + vision model → pixel coordinates), `desktop_screenshot`,
+  `desktop_act` (click, double/right click, drag, scroll, type any language, key, hotkey), `desktop_info`, `desktop_stop`. Safety: it only works while the
+  shell is running; every click/type/key is confirmed in a native dialog (Deny is the default button; mouse actions can be auto-approved for 5 minutes,
+  typing and keys never); an always-on-top **STOP** button and the global hotkey **Ctrl+Alt+Esc** cancel everything; an orange border shows when the
+  agent is in control; the agent never types into sign-in windows. The studio may run elsewhere (even in Termux on the phone): set `workers.desktop`
+  and `desktopToken`. Permissions `desktop_read` / `desktop_write` default to `ask`. Voice: the shell records the mic, the captions (Whisper) worker on that
+  PC transcribes it, and the text goes to the studio chat. Termux/proot has no display, so this cannot control an Android screen.
+  See `workers/desktop/README.md`.
 - **3D / cinematic / VFX (optional Blender worker)** — `workers/blender` (port 8105) renders real 3D shots with headless Blender and
   encodes them with ffmpeg. Tools: `blender_shot` (preset), `blender_render` (waits), `blender_start` + `blender_status` (background job, `cancel: true` stops
   it), `blender_info` (Blender version + GPU devices). Describe a shot as a JSON `scene` (primitives, text, imported

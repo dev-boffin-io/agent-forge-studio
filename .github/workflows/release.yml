@@ -55,6 +55,9 @@ jobs:
       - name: blender worker
         working-directory: workers/blender
         run: python -m unittest test_core test_driver test_api
+      - name: desktop worker (fake backend, no display needed)
+        working-directory: workers/desktop
+        run: python -m unittest test_core test_api
 
   build:
     needs: [check, workers]

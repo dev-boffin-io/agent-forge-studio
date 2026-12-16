@@ -50,8 +50,10 @@
     "render": "http://127.0.0.1:8102",
     "captions": "http://127.0.0.1:8103",
     "graphics": "http://127.0.0.1:8104",
-    "blender": "http://127.0.0.1:8105"
+    "blender": "http://127.0.0.1:8105",
+    "desktop": "http://127.0.0.1:8106"
   },
+  "desktopToken": "",
   "imageGen": {
     "backend": "auto",
     "model": "",
@@ -98,7 +100,9 @@
     "publish": "ask",
     "http_request": "ask",
     "browser_read": "allow",
-    "browser_write": "ask"
+    "browser_write": "ask",
+    "desktop_read": "ask",
+    "desktop_write": "ask"
   },
   "instructions": [],
   "toolOutput": {},
