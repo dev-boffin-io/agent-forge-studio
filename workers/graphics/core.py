@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import json
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -485,7 +486,28 @@ def _out_path(req: dict, fmt: str) -> Path:
             return p
         return p.with_name(p.name + "." + fmt) if not ext else p.with_suffix("." + fmt)
     root = Path(os.environ.get("YT_GRAPHICS_OUT_DIR") or tempfile.gettempdir()) / "ytforge-graphics"
+    _prune_old(root)
     return root / f"graphic-{uuid.uuid4().hex[:8]}.{fmt}"
+
+
+def _prune_old(root: Path, max_age_s: float = 6 * 3600) -> None:
+    """Results written to the default (temp) folder are copied away by the caller; do not let them pile up."""
+    try:
+        cutoff = time.time() - max_age_s
+        for f in root.glob("graphic-*"):
+            try:
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                pass
+        for f in root.glob(".*.part"):
+            try:
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def _atomic_write(dst: Path, writer) -> None:
@@ -640,7 +662,7 @@ def _scene_frame(scene: dict, at: float, tw: int, th: int, ss: float, tmp: Path,
         for name in ("back", "mid", "front", "overlay"):
             im, used = rasterize(sanitize_svg(scene_kit.build_scene_svg(sc, at, layer=name)), rw, rh, tmp, cancel, warnings)
             pm = _premul(im)
-            sg = sig.get(name, 0.0) * rw / scene_kit.W
+            sg = sig.get(name, 0.0) * rw / scene_kit.view_geometry(scene)["vw"]
             if sg >= 0.35:
                 pm = _blur_premul(pm, sg)
             acc = pm if acc is None else _over(acc, pm)
@@ -652,18 +674,99 @@ def _scene_frame(scene: dict, at: float, tw: int, th: int, ss: float, tmp: Path,
     return im, used
 
 
+def _parse_aspect(v) -> float | None:
+    """'9:16' / '16:9' / '1:1' / 'portrait' / 'square' / 0.5625 -> width / height."""
+    if v in (None, ""):
+        return None
+    s = str(v).strip().lower()
+    if s in ("portrait", "vertical", "reel", "short", "shorts", "story"):
+        return 9 / 16
+    if s in ("landscape", "horizontal", "wide", "youtube"):
+        return 16 / 9
+    if s in ("square",):
+        return 1.0
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)", s)
+    try:
+        a = float(m.group(1)) / float(m.group(2)) if m else float(s)
+    except (ValueError, ZeroDivisionError):
+        raise GraphicsError(f"aspect {v!r} is not like 16:9, 9:16, 1:1 or portrait", 422) from None
+    return max(0.4, min(3.0, a))
+
+
+def _scene_size(req: dict, scene: dict, fmt: str) -> tuple[int, int]:
+    """Pixel size of a scene picture. width+height win; else `aspect` ("9:16", "1:1", "portrait" ...) with a default
+    long side of 1920 (video / png / svg) or 1280 (gif / webp); the default aspect is 16:9. Sizes are made even."""
+    w, h = req.get("width") or scene.get("width"), req.get("height") or scene.get("height")
+    if w and h:
+        return int(w), int(h)
+    a = _parse_aspect(req.get("aspect") or scene.get("aspect")) or 16 / 9
+    big = fmt in VIDEO_FORMATS or fmt in ("svg", "png", "jpg", "jpeg")
+    if w:
+        tw = int(w)
+        th = int(round(tw / a))
+    elif h:
+        th = int(h)
+        tw = int(round(th * a))
+    else:
+        long_side = 1920 if big else 1280
+        if a >= 1:
+            tw, th = long_side, int(round(long_side / a))
+        else:
+            th, tw = long_side, int(round(long_side * a))
+    return tw - tw % 2, th - th % 2
+
+
+def _scene_file(path: str) -> dict:
+    """Let a scene use a local file (objects[].file, background.file): svg -> markup, picture -> a small data: URI."""
+    import base64
+    import io
+
+    kind, payload = _read_source(path)
+    if kind == "svg":
+        return {"svg": payload}
+    with Image.open(payload) as raw:
+        im = raw.convert("RGBA")
+        im.thumbnail((1280, 1280))
+        buf = io.BytesIO()
+        im.save(buf, "PNG", optimize=True)
+        if buf.tell() > 3_000_000:  # keep scenes light
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "JPEG", quality=85)
+            mime = "jpeg"
+        else:
+            mime = "png"
+        return {"image": f"data:image/{mime};base64," + base64.b64encode(buf.getvalue()).decode("ascii"), "width": im.width, "height": im.height}
+
+
 def _run_scene(req: dict, fmt: str, dst: Path, tmp: Path, update, cancel, warnings: list) -> dict:
     """Render a scene_kit scene: still frame (png/jpg/webp/svg at `at` seconds) or animation (gif/webp/mp4/webm)."""
     import scene_kit
 
+    import scene_check
+
     scene = req["scene"]
+    if isinstance(scene, str):
+        try:
+            scene = json.loads(scene)
+        except ValueError as e:
+            raise GraphicsError(f"scene is not valid JSON: {e}", 422) from None
     if not isinstance(scene, dict):
         raise GraphicsError("scene must be an object", 422)
+    rname = req.get("recipe") or scene.get("recipe")
+    if rname:  # a ready-made scene; keys given next to it replace the recipe's
+        try:
+            scene = scene_check.recipe(str(rname), **{k: v for k, v in scene.items() if k != "recipe"})
+        except ValueError as e:
+            raise GraphicsError(str(e), 422) from None
+    try:
+        scene, fixed = scene_check.validate_scene(scene, read_file=_scene_file)
+    except ValueError as e:
+        raise GraphicsError(str(e), 422) from None
+    warnings.extend(fixed)
     dur = max(0.5, min(60.0, float(scene.get("duration") or req.get("duration") or 5)))
     scene = dict(scene, duration=dur)
     fps = max(1.0, min(60.0 if fmt in VIDEO_FORMATS else 30.0, float(scene.get("fps") or req.get("fps") or 24)))
-    tw = int(req.get("width") or scene.get("width") or (1920 if fmt in VIDEO_FORMATS or fmt in ("svg", "png", "jpg", "jpeg") else 1280))
-    th = int(req.get("height") or round(tw * 9 / 16))
+    tw, th = _scene_size(req, scene, fmt)
     if tw > MAX_PX or th > MAX_PX or tw < 16 or th < 16:
         raise GraphicsError(f"scene size {tw}x{th} is outside 16..{MAX_PX}", 422)
     scene["width"], scene["height"] = tw, th
@@ -732,9 +835,11 @@ def run(req: dict, update=None) -> dict:
     update = update or (lambda *a, **k: None)
     cancel = getattr(update, "cancelled", None) or _never
     warnings: list[str] = []
+    if req.get("recipe") and not any(req.get(k) for k in ("svg", "shapes", "file", "frames", "scene")):
+        req = dict(req, scene={})  # a recipe alone is a complete scene
     fmt = _norm_format(req)
     dst = _out_path(req, fmt)
-    given = [k for k in ("svg", "shapes", "file", "frames", "scene") if req.get(k)]
+    given = [k for k in ("svg", "shapes", "file", "frames") if req.get(k)] + (["scene"] if req.get("scene") is not None and req.get("scene") != "" else [])
     if len(given) != 1:
         raise GraphicsError("give exactly one of svg, shapes, file, frames or scene", 422)
     source = given[0]

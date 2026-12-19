@@ -33,7 +33,9 @@ class GraphicsReq(BaseModel):
     shapes: dict | None = None          # {width,height,background,shapes:[{type,...}]} -> built into SVG
     file: str | None = None             # path to an .svg or raster image to convert
     frames: list[str] | None = None     # SVG markup / .svg paths / raster paths -> animated gif/webp
-    scene: dict | None = None           # high-level scene (see scene_kit.py) -> png/gif/webp/mp4/webm
+    scene: dict | str | None = None     # high-level scene (see scene_kit.py; a JSON string is accepted) -> png/gif/webp/mp4/webm
+    aspect: str | None = None           # scene picture shape: 16:9 (default) | 9:16 | 1:1 | 4:5 | portrait | square (with width or the default long side)
+    recipe: str | None = None           # start from a ready-made scene (see GET /scene/info); keys in `scene` replace the recipe's
     at: float | None = None             # scene still: second to capture (default ~45% of duration)
     animate: bool | None = None         # scene + webp: animated instead of a still
     out: str | None = None              # output path (extension is fixed up to match `format`)
@@ -53,6 +55,33 @@ class GraphicsReq(BaseModel):
 
 def _job(req: GraphicsReq, update) -> dict:
     return core.run(req.model_dump(exclude_none=True), update)
+
+
+@app.get("/scene/info")
+def scene_info() -> dict:
+    """Everything a scene may name: presets, props, poses, expressions, hair styles, outfits, accessories, effects, grades, recipes."""
+    import scene_check
+    import scene_kit
+
+    return {"presets": scene_check.presets(), "props": sorted(scene_kit.PROPS), "poses": list(scene_kit.POSES), "expressions": list(scene_kit.EXPRESSIONS),
+            "hairStyles": list(scene_kit.HAIR_STYLES), "outfits": list(scene_kit.OUTFITS), "accessories": list(scene_kit.ACCESSORIES),
+            "effects": scene_check.effects(), "grades": list(scene_kit.GRADES), "recipes": scene_check.list_recipes(),
+            "aspects": ["16:9", "9:16", "1:1", "4:5"]}
+
+
+@app.post("/scene/validate")
+def scene_validate(body: dict) -> dict:
+    """Repair a model-written scene without rendering it -> {scene, warnings}."""
+    import scene_check
+
+    try:
+        sc = body.get("scene", body)
+        if body.get("recipe"):
+            sc = scene_check.recipe(str(body["recipe"]), **(sc if isinstance(sc, dict) and sc is not body else {}))
+        clean, warn = scene_check.validate_scene(sc, read_file=core._scene_file)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return {"scene": clean, "warnings": warn}
 
 
 @app.get("/health")

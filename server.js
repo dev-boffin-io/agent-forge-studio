@@ -1265,6 +1265,12 @@ if (require.main === module) (async () => {
     server.listen(port, args.host, () => {
       if (cfg.loadConfig().snapshots !== false) snapshot.warmUp().catch(log.swallow('boot', 'snapshot warm-up failed'));   // background: never delays a message
       workers.autostart();   // workers flagged "always on" in the Workers tab
+      try {   // leftovers of crashed / killed renders in the temp folder (own folders only, older than tmpMaxAgeMinutes)
+        const cl = cfg.loadConfig().cleanup || {};
+        if (cl.sweepOnStart !== false && require('./lib/cleanup').normalizeMode(cl.mode) !== 'keep') {
+          setTimeout(() => { try { const r = require('./lib/cleanup').sweepTmp({ olderThanMinutes: Number(cl.tmpMaxAgeMinutes) || 120 }); if (r.removed.length) log.info('cleanup', `removed ${r.removed.length} stale temp item(s), ${(r.bytes / 1048576).toFixed(1)} MB`); } catch (e) { log.warn('cleanup', 'temp sweep failed', e); } }, 3000).unref();
+        }
+      } catch (e) { log.warn('cleanup', 'could not schedule the temp sweep', e); }
             console.log(`agent-forge-studio  dir: ${workDir}`);
       const shownHost = /^(0\.0\.0\.0|::|::0)$/.test(args.host) ? 'localhost' : args.host;
       const tokenPart = guard.tokenRequired ? `/?token=${guard.token}` : '';

@@ -355,12 +355,17 @@ See `workers/README.md` for the worker overview, tests and external-tool require
   found. For Bengali text install a Bengali font (`pkg install fontconfig-utils` + Noto Sans Bengali, or set `YT_GRAPHICS_FONT`
   for the fallback renderer). Knobs: `YT_GRAPHICS_RENDERER` (force one), `YT_GRAPHICS_JOBS` (default 2), `YT_GRAPHICS_MAX_PX`
   (4096), `YT_GRAPHICS_MAX_FRAMES` (300), `YT_GRAPHICS_TIMEOUT`, `YT_GRAPHICS_OUT_DIR`; Studio config: `workers.graphics`,
-  `graphicsTimeoutMs`. Tests: `cd workers/graphics && python -m unittest test_core test_scene test_api`.
+  `graphicsTimeoutMs`. Tests: `cd workers/graphics && python -m unittest test_core test_scene test_api` (the v2 scene tests are in `test_scene.py`).
 
   **`scene_render`** (graphics worker, `workers/graphics/scene_kit.py`) builds finished, animated story visuals from a short JSON
-  description: 9 background presets × day/dusk/night with parallax, characters (hair styles, expressions, blinking, walk cycle,
-  poses, keyframe tracks), props (opening treasure chest, self-drawing treasure map, torch, lamp, door, key, book, house, tree),
-  effects (dust, fireflies, rain, snow, sparkles, vignette) and a camera push/pan. Output is mp4/webm/gif/webp/png/svg. It needs
+  description: 20 background presets × day/dusk/night with true parallax, any picture shape (`aspect` 16:9 / 9:16 / 1:1 / 4:5;
+  portrait scenes get a taller sky and an auto-framing camera), characters (11 hair styles, 6 outfits incl. kurta and saree,
+  17 expressions, 18 poses that ease into each other, per-person blinking / breathing / gaze, lip-sync from `speak` windows or an
+  audio envelope, people turn to each other), 37 props (treasure chest, map, car, rocket, laptop, board, campfire ...),
+  13 effects (dust, fireflies, rain, snow, sparkles, vignette, god rays, confetti, leaves, bubbles, lightning, grain,
+  letterbox), colour grades, day/night tone on everything, and a camera push/pan/follow. 16 ready-made `recipe`s. A validator
+  repairs model-written scenes (wrong names -> nearest real one, unsafe SVG removed) and reports what it changed.
+  `GET /scene/info` lists every name, `POST /scene/validate` checks a scene without rendering. Output is mp4/webm/gif/webp/png/svg. It needs
   `cairosvg` (or rsvg-convert) for gradients and transforms: without it the worker falls back to the basic renderer and only
   draws flat shapes. See `skills/yt-scene/SKILL.md`.
 - **Desktop control (optional, Windows PC)** — `workers/desktop` (port 8106) + a PyQt6 shell (`python workers/desktop/shell.py`). The agent can
@@ -498,6 +503,24 @@ One flow for **Auto-Forge**, **chat-assembled videos** and **Editor projects**:
    is verified (non-empty). A failed/cancelled render keeps it. Editor projects keep it until the export succeeds; abandoned
    non-project folders are swept after `tempMaxAgeHours` (24). `temp_status` / `temp_cleanup` tools, `GET|DELETE /api/projects/:id/temp`.
    Note: after cleanup, timeline clips that point into the temp folder are offline — run `footage_gather` + `footage_match` to edit again.
+
+### Leftovers after a video (`lib/cleanup.js`)
+
+The studio flow, `scene_render`, `render_video` and Blender leave per-scene voices / clips / pictures, caption files, `.blend`
+scratch and sometimes copies in the OS temp folder. They are now tidied up:
+
+- **After a finished studio video** (only when `final.mp4` exists, is not empty and passed the audio/video check) the project
+  folder `autoforge/<slug>/` keeps the deliverables - final video, thumbnail, subtitles (`.srt` / `.vtt`), script / plan / check
+  files - and loses `voice.mp3`, `<scene>.mp3`, `<scene>.mp4`, `<scene>-picture.*`, `final.captions.ass`, concat lists, `.blend`,
+  `.partial` files and the `footage/` folder. What went is listed in `<project>/cleanup.json`. A failed render keeps everything.
+- **Temp folder**: our own work folders (`layer-*`, `story-*`, `blender_*`, `ytforge-graphics-*`), orphaned `.blend` / `.partial`
+  files and old finished graphics in `<tmp>/ytforge-graphics` are removed when the server starts and after every video, once they
+  are older than `cleanup.tmpMaxAgeMinutes` (120; 30 after a video). Nothing outside our own prefixes is touched.
+- `cleanup` in the config: `mode` `auto` (delete) | `archive` (move into `<project>/_intermediates`) | `keep`; `keepVoice` keeps
+  `voice.mp3`; `tmpMaxAgeMinutes`; `sweepOnStart`.
+- **`cleanup_workspace` tool** for what is already lying around: dry run by default (lists), `apply: true` deletes. It covers
+  finished projects under `autoforge/`, loose `voice|dialogue|music` files, old `graphics/` and `blender/` renders and the temp
+  folder; `olderThanHours` (default 48) protects recent work.
 
 ### Hang guards
 - every agent tool call has a deadline (`toolTimeoutMs`, 15 min; render/generation/footage 45 min; paused while waiting for a permission
